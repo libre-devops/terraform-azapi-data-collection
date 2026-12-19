@@ -17,9 +17,8 @@ variable "data_collection_endpoints" {
     log files, IIS logs, or Prometheus forwarding need one, and AMPLS private ingestion scopes
     one. public_network_access_enabled defaults to true because a private endpoint only works
     once an AMPLS (monitor-private-link-scope module) fronts it; flip it off when that plumbing
-    exists. identity: leave it unset for a system-assigned managed identity, which a network
-    security perimeter needs on the resources it holds; { type = "None" } gives the endpoint no
-    identity; UserAssigned or "SystemAssigned, UserAssigned" take identity_ids.
+    exists. An endpoint has no managed identity: ARM accepts none on
+    Microsoft.Insights/dataCollectionEndpoints.
 
     Set secured_by_perimeter = true to select SecuredByPerimeter for this endpoint.
     It takes precedence over public_network_access_enabled. Manage the perimeter association
@@ -30,35 +29,12 @@ variable "data_collection_endpoints" {
     description                   = optional(string)
     public_network_access_enabled = optional(bool, true)
     secured_by_perimeter          = optional(bool, false)
-
-    # Identity. Unset means SystemAssigned; type "None" means no identity.
-    identity = optional(object({
-      type         = string
-      identity_ids = optional(list(string))
-    }))
   }))
   default = {}
 
   validation {
     condition     = alltrue([for e in values(var.data_collection_endpoints) : e.kind == null ? true : contains(["Linux", "Windows"], e.kind)])
     error_message = "data_collection_endpoints kind must be Linux or Windows when set."
-  }
-
-  validation {
-    condition = alltrue([
-      for e in values(var.data_collection_endpoints) :
-      e.identity == null || contains(["None", "SystemAssigned", "UserAssigned", "SystemAssigned, UserAssigned"], try(e.identity.type, ""))
-    ])
-    error_message = "identity.type must be None, SystemAssigned, UserAssigned or \"SystemAssigned, UserAssigned\" (leave identity unset for SystemAssigned)."
-  }
-
-  validation {
-    condition = alltrue([
-      for e in values(var.data_collection_endpoints) : e.identity == null ? true : (
-        strcontains(try(e.identity.type, ""), "UserAssigned") ? length(coalesce(try(e.identity.identity_ids, null), [])) > 0 : length(coalesce(try(e.identity.identity_ids, null), [])) == 0
-      )
-    ])
-    error_message = "identity_ids is required for a UserAssigned identity type and not allowed for None or SystemAssigned."
   }
 }
 
@@ -151,7 +127,9 @@ variable "data_collection_rules" {
     log-analytics-workspace module creates custom tables natively (custom_tables, via
     azurerm_log_analytics_workspace_table_custom_log); reference its custom_table_ids so the
     table lands before the rule. ARM takes one event hub under data_import, so
-    event_hub_data_sources holds exactly one entry.
+    event_hub_data_sources holds exactly one entry. identity: leave it unset for a
+    system-assigned managed identity; { type = "None" } gives the rule no identity; UserAssigned
+    or "SystemAssigned, UserAssigned" take identity_ids.
   EOT
   type = map(object({
     kind        = optional(string)
@@ -160,9 +138,10 @@ variable "data_collection_rules" {
     data_collection_endpoint    = optional(string)
     data_collection_endpoint_id = optional(string)
 
+    # Identity. Unset means SystemAssigned; type "None" means no identity.
     identity = optional(object({
-      type         = optional(string, "SystemAssigned")
-      identity_ids = optional(list(string), [])
+      type         = string
+      identity_ids = optional(list(string))
     }))
 
     stream_declarations = optional(map(object({
@@ -307,6 +286,23 @@ variable "data_collection_rules" {
   validation {
     condition     = alltrue([for r in values(var.data_collection_rules) : r.kind == null ? true : contains(["Linux", "Windows", "AgentDirectToStore", "WorkspaceTransforms"], r.kind)])
     error_message = "data_collection_rules kind must be Linux, Windows, AgentDirectToStore, or WorkspaceTransforms when set."
+  }
+
+  validation {
+    condition = alltrue([
+      for r in values(var.data_collection_rules) :
+      r.identity == null || contains(["None", "SystemAssigned", "UserAssigned", "SystemAssigned, UserAssigned"], try(r.identity.type, ""))
+    ])
+    error_message = "identity.type must be None, SystemAssigned, UserAssigned or \"SystemAssigned, UserAssigned\" (leave identity unset for SystemAssigned)."
+  }
+
+  validation {
+    condition = alltrue([
+      for r in values(var.data_collection_rules) : r.identity == null ? true : (
+        strcontains(try(r.identity.type, ""), "UserAssigned") ? length(coalesce(try(r.identity.identity_ids, null), [])) > 0 : length(coalesce(try(r.identity.identity_ids, null), [])) == 0
+      )
+    ])
+    error_message = "identity_ids is required for a UserAssigned identity type and not allowed for None or SystemAssigned."
   }
 
   validation {

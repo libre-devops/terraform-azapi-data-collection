@@ -5,7 +5,7 @@
 # The mock still runs azapi's config validation, so every body is checked against the schema
 # embedded in the provider (schema_validation_enabled defaults to true), and ids must be
 # real-shaped. The cases are those of terraform-azurerm-data-collection's tests, rewritten for
-# azapi, plus the ARM body mapping, the endpoint identity and the api-version inputs.
+# azapi, plus the ARM body mapping, the rule identity and the api-version inputs.
 
 mock_provider "azapi" {}
 
@@ -50,8 +50,6 @@ variables {
     "dcr-ldo-uks-tst-001" = {
       kind                     = "Linux"
       data_collection_endpoint = "dce-ldo-uks-tst-001"
-
-      identity = {}
 
       stream_declarations = {
         "Custom-AppLog" = {
@@ -498,9 +496,9 @@ run "maps_the_rest_of_the_surface" {
   }
 }
 
-# A rule with no identity input is sent as type None, as azurerm does, and the identities output
-# leaves it out.
-run "rule_without_identity_is_sent_as_none" {
+# A rule with identity = { type = "None" } has no identity block, and the identities output leaves
+# it out.
+run "rule_with_identity_none_has_no_identity" {
   command = apply
 
   variables {
@@ -508,6 +506,7 @@ run "rule_without_identity_is_sent_as_none" {
     data_collection_rule_associations = {}
     data_collection_rules = {
       "dcr-ldo-uks-tst-003" = {
+        identity = { type = "None" }
         destinations = {
           azure_monitor_metrics = { name = "m" }
         }
@@ -517,8 +516,8 @@ run "rule_without_identity_is_sent_as_none" {
   }
 
   assert {
-    condition     = azapi_resource.data_collection_rule["dcr-ldo-uks-tst-003"].identity[0].type == "None"
-    error_message = "A rule without identity should be sent as type None."
+    condition     = length(azapi_resource.data_collection_rule["dcr-ldo-uks-tst-003"].identity) == 0
+    error_message = "A rule with identity type None should have no identity block."
   }
 
   assert {

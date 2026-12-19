@@ -14,9 +14,9 @@
 
 # Terraform Azure Data Collection (azapi)
 
-Azure Monitor data collection endpoints, rules, and associations through azapi: the same inputs and
-outputs as [terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection),
-plus a managed identity on every endpoint, which azurerm cannot set.
+Azure Monitor data collection endpoints, rules, and associations through azapi, with the inputs and
+outputs of [terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection)
+and a system-assigned identity on every rule by default.
 
 [![CI](https://github.com/libre-devops/terraform-azapi-data-collection/actions/workflows/ci.yml/badge.svg)](https://github.com/libre-devops/terraform-azapi-data-collection/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/libre-devops/terraform-azapi-data-collection?sort=semver&label=release)](https://github.com/libre-devops/terraform-azapi-data-collection/releases/latest)
@@ -24,6 +24,35 @@ plus a managed identity on every endpoint, which azurerm cannot set.
 [![License](https://img.shields.io/github/license/libre-devops/terraform-azapi-data-collection)](./LICENSE)
 
 ---
+
+## Overview
+
+Data collection rules are how everything reaches Azure Monitor now (the agent, custom logs, the
+ingestion API, Prometheus), and the raw resource is a deep nest of blocks that most callers get
+wrong somewhere between streams, destinations, and flows. The module keeps the full surface but
+holds the invariants:
+
+- **The whole DCR surface, typed**: all ten data source kinds (syslog, performance counters,
+  windows event logs, extensions, log files, IIS logs, Prometheus forwarding, platform
+  telemetry, firewall logs, event hub import), all eight destination kinds (Log Analytics,
+  Azure Monitor metrics, monitor accounts, event hubs, storage blob and table variants), data
+  flows with ingestion-time `transform_kql`, and custom stream declarations keyed by stream
+  name.
+- **Invariants held at plan time**: every rule needs at least one destination and one data
+  flow; endpoint references are by in-module key or external id, never both; sampling
+  frequencies stay in Azure's 1 to 1800 second window; kinds are validated. azapi then checks
+  every body against the ARM schema embedded in the provider.
+- **Associations follow the pass-ids principle**: bind a rule or an endpoint to any target
+  resource id, exactly one per association, and the Azure rule that an endpoint association
+  must be named `configurationAccessEndpoint` is enforced before ARM would refuse it.
+- **The endpoint story is honest**: `check` blocks surface every endpoint left on public
+  network access (the workable default until an AMPLS fronts it) and every rule whose sources
+  ingest through an endpoint it does not have.
+- **A managed identity on every rule**: system-assigned unless the rule's `identity` says
+  otherwise (see [Identity](#identity)).
+- **Composition-ready outputs**: ids, zipmaps, immutable ids (the `DCR-...` identifier agents
+  and the ingestion API use), rule identities, and the endpoint's ingestion and configuration
+  access URLs.
 
 ## Usage
 
@@ -76,9 +105,11 @@ module "data_collection" {
 }
 ```
 
-Every input and output of the azurerm module is here with the same name, type, default and
-validation, so a caller switches by changing `source` (see
+The inputs and outputs have the azurerm module's names and types, so a caller switches by changing
+`source` (see
 [Moving from terraform-azurerm-data-collection](#moving-from-terraform-azurerm-data-collection)).
+Two things differ: a rule is system-assigned unless its `identity` says otherwise, and an endpoint
+takes no identity.
 The azapi provider needs configuring in the root module, with the same authentication as azurerm
 (for example `provider "azapi" { use_oidc = true }`).
 
@@ -90,62 +121,22 @@ separately. This setting takes precedence over `public_network_access_enabled`.
 By default the existing boolean still selects `Enabled` or `Disabled`. To opt out
 and keep public access off, set both flags to `false`.
 
-## Why azapi
+## Identity
 
-Libre DevOps keeps an azapi module beside an azurerm one when azurerm lags the Azure API for a
-resource. Here the gap is the data collection endpoint's managed identity:
+Every rule gets a system-assigned managed identity unless its `identity` says otherwise:
 
-- A network security perimeter needs a managed identity on the resources it holds ("Managed
-  identity needs to be assigned on resources for perimeter access", Microsoft Learn).
-- ARM takes `identity` on `Microsoft.Insights/dataCollectionEndpoints` (the 2023-03-11 REST spec
-  has it, as did 2022-06-01).
-- azurerm 5.16.0's `azurerm_monitor_data_collection_endpoint` has no `identity` block.
-
-This module drives all three data collection resource types through `azapi_resource`, maps the
-azurerm module's inputs onto the ARM bodies, and adds the endpoint identity.
-
-## Overview
-
-Data collection rules are how everything reaches Azure Monitor now (the agent, custom logs, the
-ingestion API, Prometheus), and the raw resource is a deep nest of blocks that most callers get
-wrong somewhere between streams, destinations, and flows. The module keeps the full surface but
-holds the invariants:
-
-- **The whole DCR surface, typed**: all ten data source kinds (syslog, performance counters,
-  windows event logs, extensions, log files, IIS logs, Prometheus forwarding, platform
-  telemetry, firewall logs, event hub import), all eight destination kinds (Log Analytics,
-  Azure Monitor metrics, monitor accounts, event hubs, storage blob and table variants), data
-  flows with ingestion-time `transform_kql`, and custom stream declarations keyed by stream
-  name.
-- **Invariants held at plan time**: every rule needs at least one destination and one data
-  flow; endpoint references are by in-module key or external id, never both; sampling
-  frequencies stay in Azure's 1 to 1800 second window; kinds are validated. azapi then checks
-  every body against the ARM schema embedded in the provider.
-- **Associations follow the pass-ids principle**: bind a rule or an endpoint to any target
-  resource id, exactly one per association, and the Azure rule that an endpoint association
-  must be named `configurationAccessEndpoint` is enforced before ARM would refuse it.
-- **The endpoint story is honest**: `check` blocks surface every endpoint left on public
-  network access (the workable default until an AMPLS fronts it) and every rule whose sources
-  ingest through an endpoint it does not have.
-- **Composition-ready outputs**: ids, zipmaps, immutable ids (the `DCR-...` identifier agents
-  and the ingestion API use), rule identities, endpoint principal ids, and the endpoint's
-  ingestion and configuration access URLs.
-
-## Endpoint identity
-
-Every endpoint gets a system-assigned managed identity unless its `identity` says otherwise:
-
-| `identity` | Sent to ARM | `data_collection_endpoint_principal_ids` |
+| `identity` | Sent to ARM | `data_collection_rule_identities` |
 |---|---|---|
-| unset (the default) | `SystemAssigned` | the system identity's principal id |
-| `{ type = "None" }` | `None`, which removes an identity the endpoint has | `null` |
-| `{ type = "UserAssigned", identity_ids = [...] }` | `UserAssigned` with the ids | `null` |
-| `{ type = "SystemAssigned, UserAssigned", identity_ids = [...] }` | both | the system identity's principal id |
+| unset (the default) | `SystemAssigned` | the system identity's principal and tenant ids |
+| `{ type = "None" }` | no identity | no entry for the rule |
+| `{ type = "UserAssigned", identity_ids = [...] }` | `UserAssigned` with the ids | a null principal id |
+| `{ type = "SystemAssigned, UserAssigned", identity_ids = [...] }` | both | the system identity's principal and tenant ids |
 
 `identity_ids` is required for the user-assigned types and refused for `None` and `SystemAssigned`.
-The input has the same shape and validation as the app identity in
-terraform-azurerm-logic-app-standard. Rules keep the azurerm module's `identity` input unchanged: a
-rule without it is sent as identity type `None`, as azurerm sends it.
+The module assigns no roles: an identity can do nothing until it is granted a role.
+
+An endpoint has no identity and no `identity` input: ARM accepts no managed identity on
+`Microsoft.Insights/dataCollectionEndpoints` (the only type it takes is `None`).
 
 ## How the inputs map to the ARM body
 
@@ -158,8 +149,7 @@ leaves out the same lists and objects, but sends an unset description as an empt
 | Input | ARM property |
 |---|---|
 | endpoint `kind`, `description` | `kind`, `properties.description` |
-| endpoint `public_network_access_enabled` | `properties.networkAcls.publicNetworkAccess`: `Enabled` or `Disabled` |
-| endpoint `identity` | `identity` (azapi's `identity` block) |
+| endpoint `public_network_access_enabled`, `secured_by_perimeter` | `properties.networkAcls.publicNetworkAccess`: `Enabled`, `Disabled` or `SecuredByPerimeter` |
 | rule `kind`, `description`, `identity` | `kind`, `properties.description`, `identity` |
 | rule `data_collection_endpoint` or `_id` | `properties.dataCollectionEndpointId` |
 | `stream_declarations` | `properties.streamDeclarations`, keyed by stream name |
@@ -181,8 +171,11 @@ Where it is not one to one:
 - **One event hub data source.** ARM's `dataImports.eventHub` is a single object. azurerm sends the
   first entry of `event_hub_data_sources` and drops the rest without a word; this module refuses a
   list that does not hold exactly one entry.
-- **`SecuredByPerimeter` is not reachable.** ARM's `publicNetworkAccess` also takes
-  `SecuredByPerimeter`; the azurerm interface's boolean gives `Enabled` or `Disabled` only.
+- **`SecuredByPerimeter` has its own flag.** `secured_by_perimeter = true` sends
+  `SecuredByPerimeter` and takes precedence over `public_network_access_enabled`.
+- **A rule's identity.** A rule without `identity` gets a system-assigned identity, and
+  `identity = { type = "None" }` sends no identity block. `identity.type` is required when
+  `identity` is set.
 - **ARM properties azurerm 5 does not model** are not inputs here either: `agentSettings`,
   `references` (enrichment data), a data source's own `transformKql`, a firewall log's
   `profileFilter`, a flow's `captureOverflow`, and the `microsoftFabric` and `azureDataExplorer`
@@ -217,6 +210,26 @@ The azapi floor is 2.12.0, for the moved blocks below: azapi 2.8.0 to 2.11.x ref
 azurerm on Terraform's resource identity check (azapi GH-1175, fixed in 2.12.0). The tests pass on
 exactly 2.12.0 with schema validation on.
 
+## Upgrading from 5.0.x to 5.1.0
+
+Two identity changes. Neither replaces a resource.
+
+**Rules get a system-assigned identity.** A rule that does not set `identity` now gets a
+system-assigned managed identity, added in place on the next apply. To keep a rule without one,
+set `identity = { type = "None" }` on it. `identity.type` is now required when `identity` is set,
+so replace `identity = {}` with nothing (unset is system-assigned). 5.1.0 also checks at plan time
+that `identity.type` is `None`, `SystemAssigned`, `UserAssigned` or
+`"SystemAssigned, UserAssigned"`, and that `identity_ids` is set for the user-assigned types and
+for no other.
+
+**Endpoints take no identity.** ARM accepts no managed identity on a data collection endpoint, so
+5.0.0's default, a system-assigned identity on every endpoint, could not be created. 5.1.0 sends no
+identity on an endpoint and drops the endpoint `identity` input and the
+`data_collection_endpoint_principal_ids` output. An `identity` left on an endpoint is ignored and
+can be deleted; remove any reference to `data_collection_endpoint_principal_ids`.
+
+5.1.0 also adds `secured_by_perimeter` on each endpoint (default `false`).
+
 ## Moving from terraform-azurerm-data-collection
 
 Switch a caller by changing the module block's source. Nothing is destroyed or recreated: the module
@@ -241,8 +254,8 @@ have baked into ingestion URLs and agent configuration.
 3. Run `terraform init -upgrade`, then `terraform plan`. The plan lists each instance as moved
    (`module.data_collection.azurerm_monitor_data_collection_rule.this["..."]` has moved to
    `module.data_collection.azapi_resource.data_collection_rule["..."]`) and shows updates in place
-   only: each endpoint gains its system-assigned identity, and the bodies are written at the
-   module's api-version. A caller moving from azurerm module 5.1.0 or later also sees
+   only: each rule without an identity gains a system-assigned one, and the bodies are written at
+   the module's api-version. A caller moving from azurerm module 5.1.0 or later also sees
    `module.data_collection.azapi_update_resource.data_collection_endpoint_identity["..."]` listed
    as removed from state. Where present, `azapi_update_resource.endpoint_network_access`
    is also removed from state. The endpoint manages both settings directly. The two
@@ -250,14 +263,13 @@ have baked into ingestion URLs and agent configuration.
    replaced" or "will be destroyed", stop and do not apply.
 4. Apply. A second plan should show no changes.
 
-To switch an endpoint without giving it an identity, set `identity = { type = "None" }` on it in
-the same change.
+To switch a rule without giving it an identity, set `identity = { type = "None" }` on it in the
+same change. A rule that sets `identity = {}` needs the line removed (unset is system-assigned) or a
+`type`. An `identity` on an endpoint is ignored.
 
-How this was checked: `tests/moved_from_azurerm.tftest.hcl` applies a caller of the published
-azurerm module (5.0.1) with mocked providers, changes its source to this module on the same state,
-and checks that every endpoint, rule and association keeps its id; without the moved blocks the same
-test fails. A mock does not run azapi's own plan, and the move has not been run against Azure yet,
-which is why step 3 reads the plan before applying.
+`tests/moved_from_azurerm.tftest.hcl` checks the move with mocked providers: every endpoint, rule
+and association keeps its id. A mock does not run azapi's own plan, so read the first plan after the
+switch before applying, as step 3 says.
 
 If a move is ever refused (for example an azapi older than 2.12.0 held in the lock file, which
 `terraform init -upgrade` moves on), the manual route is to take each azurerm address out of state
@@ -286,7 +298,7 @@ is Log Analytics ingestion, and the complete example also runs a small VM.
 - [`examples/complete`](./examples/complete): an endpoint, Linux and Windows rules with transforms,
   managed identity and platform metrics, and both association kinds against a real VM.
 
-Both are the azurerm module's examples with the source changed.
+Both follow the azurerm module's examples.
 
 ## Developing
 

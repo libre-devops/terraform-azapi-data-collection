@@ -20,10 +20,9 @@ moved {
   to   = azapi_resource.data_collection_rule_association
 }
 
-# terraform-azurerm-data-collection 5.1.0 adds each endpoint's identity with an
-# azapi_update_resource patch, because azurerm has no identity block for endpoints. This module sets
-# the identity on the endpoint itself, so the patch has no counterpart here. Forget it rather than
-# destroy it: Terraform drops it from state, and the identity stays on the endpoint.
+# terraform-azurerm-data-collection 5.1.0 declares an azapi_update_resource patch for each
+# endpoint's identity. An endpoint takes no identity, so the patch has no counterpart here. Forget
+# it rather than destroy it: Terraform drops it from state and sends nothing to Azure.
 removed {
   from = azapi_update_resource.data_collection_endpoint_identity
 

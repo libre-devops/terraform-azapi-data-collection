@@ -14,11 +14,11 @@
 
 # Complete example
 
-Exercises the live-appliable surface: an endpoint (with its default system-assigned identity) plus
-Linux and Windows rules (syslog, performance counters, windows event logs, an ingestion-time
-transform, managed identity, Log Analytics and platform metrics destinations) and both association
+Exercises the live-appliable surface: an endpoint plus Linux and Windows rules (syslog, performance
+counters, windows event logs, an ingestion-time transform, Log Analytics and platform metrics
+destinations, each rule with its default system-assigned identity) and both association
 kinds against a real VM (rule association plus the Azure-mandated configurationAccessEndpoint). It
-is the azurerm module's complete example with the source changed. Sources and destinations needing
+follows the azurerm module's complete example. Sources and destinations needing
 extra estate (event hubs, monitor accounts, storage, custom streams) live in the mocked tests. The
 environment comes from the Terraform workspace (`terraform.workspace`), not a variable. Run it with
 `just e2e complete`, which applies the stack then always destroys it. The VM and the Log Analytics
@@ -117,8 +117,8 @@ module "linux_vm" {
 # (syslog, performance counters, windows event logs, transforms; Log Analytics and Azure Monitor
 # metrics destinations), with both association kinds on the VM. The sources and destinations
 # that need extra estate or special kinds (event hubs, monitor accounts, storage, custom text
-# streams) are exercised in the mocked tests instead. The endpoint's system-assigned identity is
-# the module's default; its principal id is in the data_collection_endpoint_principal_ids output.
+# streams) are exercised in the mocked tests instead. Each rule gets the module's default
+# system-assigned identity; the principal ids are in the data_collection_rule_identities output.
 module "data_collection" {
   source = "../../"
 
@@ -138,8 +138,6 @@ module "data_collection" {
       kind                     = "Linux"
       description              = "Linux baseline: syslog and core performance counters into Log Analytics and platform metrics."
       data_collection_endpoint = local.dce_name
-
-      identity = {}
 
       data_sources = {
         syslogs = [{
@@ -282,9 +280,9 @@ No resources.
 
 | Name | Description |
 | ---- | ----------- |
-| <a name="output_data_collection_endpoint_principal_ids"></a> [data\_collection\_endpoint\_principal\_ids](#output\_data\_collection\_endpoint\_principal\_ids) | Map of endpoint name to the principal id of its system-assigned identity. |
 | <a name="output_data_collection_endpoints"></a> [data\_collection\_endpoints](#output\_data\_collection\_endpoints) | Endpoint attributes including the ingestion and configuration access endpoints. |
 | <a name="output_data_collection_rule_association_ids"></a> [data\_collection\_rule\_association\_ids](#output\_data\_collection\_rule\_association\_ids) | Map of association name to id. |
+| <a name="output_data_collection_rule_identities"></a> [data\_collection\_rule\_identities](#output\_data\_collection\_rule\_identities) | Map of rule name to the principal and tenant ids of its managed identity. |
 | <a name="output_data_collection_rule_ids"></a> [data\_collection\_rule\_ids](#output\_data\_collection\_rule\_ids) | Map of data collection rule name to id. |
 | <a name="output_data_collection_rule_immutable_ids"></a> [data\_collection\_rule\_immutable\_ids](#output\_data\_collection\_rule\_immutable\_ids) | Map of rule name to the immutable DCR identifier agents use. |
 <!-- END_TF_DOCS -->

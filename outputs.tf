@@ -8,15 +8,6 @@ output "data_collection_endpoint_ids_zipmap" {
   value       = { for k, v in azapi_resource.data_collection_endpoint : k => { name = v.name, id = v.id } }
 }
 
-output "data_collection_endpoint_principal_ids" {
-  description = "Map of data collection endpoint name to the principal id of its system-assigned identity, null where the endpoint has none (identity type None or UserAssigned)."
-  value = {
-    for k, v in azapi_resource.data_collection_endpoint : k => (
-      local.endpoint_has_system_identity[k] ? try(v.identity[0].principal_id, null) : null
-    )
-  }
-}
-
 output "data_collection_endpoints" {
   description = "Map of endpoint name to its useful attributes: id, immutable id, and the configuration access, logs ingestion, and metrics ingestion endpoints."
   value = { for k, v in azapi_resource.data_collection_endpoint : k => {
@@ -33,14 +24,12 @@ output "data_collection_rule_association_ids" {
   value       = { for k, v in azapi_resource.data_collection_rule_association : k => v.id }
 }
 
-# A rule left without identity is sent as type None, so the filter is the input rather than the
-# presence of an identity block.
 output "data_collection_rule_identities" {
-  description = "Map of rule name to its managed identity principal and tenant ids, for rules that have one."
+  description = "Map of rule name to its managed identity principal and tenant ids, for rules that have an identity (every rule unless its identity is { type = \"None\" }). The principal id is null for a UserAssigned-only identity."
   value = { for k, v in azapi_resource.data_collection_rule : k => {
     principal_id = try(v.identity[0].principal_id, null)
     tenant_id    = try(v.identity[0].tenant_id, null)
-  } if var.data_collection_rules[k].identity != null }
+  } if local.rule_identities[k] != null }
 }
 
 output "data_collection_rule_ids" {

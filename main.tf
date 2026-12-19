@@ -2,40 +2,27 @@
 # Azure Monitor data collection endpoints, rules and associations (Microsoft.Insights), through
 # azapi.
 #
-# The azapi sister of terraform-azurerm-data-collection, with the same inputs and outputs. It
-# exists because azurerm 5's azurerm_monitor_data_collection_endpoint has no identity block,
-# while ARM takes identity on Microsoft.Insights/dataCollectionEndpoints (2022-06-01 and 2023-03-11
-# both have it), and a network security perimeter needs a managed identity on the resources it
-# holds.
+# The azapi sister of terraform-azurerm-data-collection, with the same inputs and outputs, except
+# that an endpoint takes no identity (ARM accepts none on Microsoft.Insights/dataCollectionEndpoints)
+# and a rule is system-assigned unless its identity says otherwise.
 #
 # Every body is written with null for anything the caller left unset or empty, and
 # ignore_null_property keeps those keys out of the request.
 # -------------------------------------------------------------------------------------------------
 
 locals {
-  # System-assigned unless the caller says otherwise: identity = { type = "None" } turns it off,
-  # and is sent as type None so ARM removes an identity the endpoint already has.
-  endpoint_identities = {
-    for k, e in var.data_collection_endpoints : k => {
-      type         = e.identity == null ? "SystemAssigned" : e.identity.type
-      identity_ids = e.identity == null ? null : (strcontains(e.identity.type, "UserAssigned") ? e.identity.identity_ids : null)
-    }
-  }
-
-  endpoint_has_system_identity = { for k, i in local.endpoint_identities : k => strcontains(i.type, "SystemAssigned") }
-
-  # A rule without identity is sent as type None, as azurerm does, so an identity added outside
-  # Terraform is removed rather than left as drift.
+  # System-assigned unless the caller says otherwise: identity = { type = "None" } opts out.
   rule_identities = {
-    for k, r in var.data_collection_rules : k => {
-      type         = r.identity == null ? "None" : r.identity.type
-      identity_ids = r.identity == null ? null : (strcontains(r.identity.type, "UserAssigned") ? r.identity.identity_ids : null)
-    }
+    for k, r in var.data_collection_rules : k => (
+      r.identity == null ? { type = "SystemAssigned", identity_ids = tolist(null) } :
+      r.identity.type == "None" ? null : r.identity
+    )
   }
 }
 
 # ARM's dataCollectionEndpoints body: kind at the top, description and
-# networkAcls.publicNetworkAccess under properties. The identity goes in azapi's identity block.
+# networkAcls.publicNetworkAccess under properties. No identity block: ARM accepts no managed
+# identity on a data collection endpoint.
 resource "azapi_resource" "data_collection_endpoint" {
   for_each = var.data_collection_endpoints
 
@@ -44,11 +31,6 @@ resource "azapi_resource" "data_collection_endpoint" {
   parent_id = var.resource_group_id
   location  = var.location
   tags      = var.tags
-
-  identity {
-    type         = local.endpoint_identities[each.key].type
-    identity_ids = local.endpoint_identities[each.key].identity_ids
-  }
 
   body = {
     kind = each.value.kind
@@ -97,9 +79,12 @@ resource "azapi_resource" "data_collection_rule" {
   location  = var.location
   tags      = var.tags
 
-  identity {
-    type         = local.rule_identities[each.key].type
-    identity_ids = local.rule_identities[each.key].identity_ids
+  dynamic "identity" {
+    for_each = local.rule_identities[each.key] == null ? [] : [local.rule_identities[each.key]]
+    content {
+      type         = identity.value.type
+      identity_ids = identity.value.identity_ids
+    }
   }
 
   body = {

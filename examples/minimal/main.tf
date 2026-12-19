@@ -38,7 +38,7 @@ module "log_analytics" {
 
 # Minimal call: one endpoint and one Linux rule shipping syslog and core performance counters to
 # Log Analytics. The call is the same as for terraform-azurerm-data-collection; only the source
-# differs. The endpoint gets a system-assigned identity by default. The open_endpoints_are_visible
+# differs. The rule gets a system-assigned identity by default. The open_endpoints_are_visible
 # check will point out the endpoint's public network access on purpose; the AMPLS pairing that
 # earns a private posture is a separate module.
 module "data_collection" {

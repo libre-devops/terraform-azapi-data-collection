@@ -85,8 +85,8 @@ module "linux_vm" {
 # (syslog, performance counters, windows event logs, transforms; Log Analytics and Azure Monitor
 # metrics destinations), with both association kinds on the VM. The sources and destinations
 # that need extra estate or special kinds (event hubs, monitor accounts, storage, custom text
-# streams) are exercised in the mocked tests instead. The endpoint's system-assigned identity is
-# the module's default; its principal id is in the data_collection_endpoint_principal_ids output.
+# streams) are exercised in the mocked tests instead. Each rule gets the module's default
+# system-assigned identity; the principal ids are in the data_collection_rule_identities output.
 module "data_collection" {
   source = "../../"
 
@@ -106,8 +106,6 @@ module "data_collection" {
       kind                     = "Linux"
       description              = "Linux baseline: syslog and core performance counters into Log Analytics and platform metrics."
       data_collection_endpoint = local.dce_name
-
-      identity = {}
 
       data_sources = {
         syslogs = [{
