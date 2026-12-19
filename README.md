@@ -244,9 +244,10 @@ have baked into ingestion URLs and agent configuration.
    only: each endpoint gains its system-assigned identity, and the bodies are written at the
    module's api-version. A caller moving from azurerm module 5.1.0 or later also sees
    `module.data_collection.azapi_update_resource.data_collection_endpoint_identity["..."]` listed
-   as removed from state, not destroyed: that is the azurerm module's identity patch, which this
-   module replaces with the endpoint's own identity block (a `removed` block in `moved.tf`). If any
-   line says "must be replaced" or "will be destroyed", stop and do not apply.
+   as removed from state. Where present, `azapi_update_resource.endpoint_network_access`
+   is also removed from state. The endpoint manages both settings directly. The two
+   `removed` blocks in `moved.tf` leave the endpoint intact. If any line says "must be
+   replaced" or "will be destroyed", stop and do not apply.
 4. Apply. A second plan should show no changes.
 
 To switch an endpoint without giving it an identity, set `identity = { type = "None" }` on it in

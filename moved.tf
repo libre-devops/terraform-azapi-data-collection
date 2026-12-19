@@ -31,3 +31,12 @@ removed {
     destroy = false
   }
 }
+
+# The native endpoint now owns networkAcls.publicNetworkAccess as well.
+removed {
+  from = azapi_update_resource.endpoint_network_access
+
+  lifecycle {
+    destroy = false
+  }
+}
