@@ -25,6 +25,13 @@ and a system-assigned identity on every rule by default.
 
 ---
 
+> **Retired.** Use [terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection)
+> for new work. This module was built to give a data collection endpoint a managed identity, and
+> ARM accepts none on that resource type. The azurerm module covers the rest: a system-assigned
+> identity on every rule by default, and `SecuredByPerimeter` on an endpoint. 5.1.0 is the last
+> release and the repository is archived. One thing only this module does: a rule with both a
+> system-assigned and a user-assigned identity, which azurerm does not accept.
+
 ## Overview
 
 Data collection rules are how everything reaches Azure Monitor now (the agent, custom logs, the
