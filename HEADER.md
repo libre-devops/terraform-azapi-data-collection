@@ -82,6 +82,14 @@ validation, so a caller switches by changing `source` (see
 The azapi provider needs configuring in the root module, with the same authentication as azurerm
 (for example `provider "azapi" { use_oidc = true }`).
 
+## Network security perimeter
+
+Set `secured_by_perimeter = true` on an individual endpoint to send
+`SecuredByPerimeter` to Azure. Configure its perimeter association and access rules
+separately. This setting takes precedence over `public_network_access_enabled`.
+By default the existing boolean still selects `Enabled` or `Disabled`. To opt out
+and keep public access off, set both flags to `false`.
+
 ## Why azapi
 
 Libre DevOps keeps an azapi module beside an azurerm one when azurerm lags the Azure API for a

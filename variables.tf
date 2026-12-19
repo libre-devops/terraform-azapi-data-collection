@@ -20,11 +20,16 @@ variable "data_collection_endpoints" {
     exists. identity: leave it unset for a system-assigned managed identity, which a network
     security perimeter needs on the resources it holds; { type = "None" } gives the endpoint no
     identity; UserAssigned or "SystemAssigned, UserAssigned" take identity_ids.
+
+    Set secured_by_perimeter = true to select SecuredByPerimeter for this endpoint.
+    It takes precedence over public_network_access_enabled. Manage the perimeter association
+    separately. The default is false.
   EOT
   type = map(object({
     kind                          = optional(string)
     description                   = optional(string)
     public_network_access_enabled = optional(bool, true)
+    secured_by_perimeter          = optional(bool, false)
 
     # Identity. Unset means SystemAssigned; type "None" means no identity.
     identity = optional(object({

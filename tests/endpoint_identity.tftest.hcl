@@ -144,3 +144,22 @@ run "rejects_user_assigned_without_ids" {
 
   expect_failures = [var.data_collection_endpoints]
 }
+
+run "perimeter_access_is_independent_of_identity" {
+  command = plan
+  variables {
+    data_collection_endpoints = {
+      "dce-private"     = { public_network_access_enabled = false }
+      "dce-perimeter"   = { secured_by_perimeter = true }
+      "dce-no-identity" = { secured_by_perimeter = true, public_network_access_enabled = false, identity = { type = "None" } }
+    }
+  }
+  assert {
+    condition = (
+      azapi_resource.data_collection_endpoint["dce-private"].body.properties.networkAcls.publicNetworkAccess == "Disabled" &&
+      azapi_resource.data_collection_endpoint["dce-perimeter"].body.properties.networkAcls.publicNetworkAccess == "SecuredByPerimeter" &&
+      azapi_resource.data_collection_endpoint["dce-no-identity"].body.properties.networkAcls.publicNetworkAccess == "SecuredByPerimeter"
+    )
+    error_message = "Perimeter access should apply only to the selected endpoints, even without an identity."
+  }
+}

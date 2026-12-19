@@ -57,7 +57,7 @@ resource "azapi_resource" "data_collection_endpoint" {
       description = each.value.description
 
       networkAcls = {
-        publicNetworkAccess = each.value.public_network_access_enabled ? "Enabled" : "Disabled"
+        publicNetworkAccess = each.value.secured_by_perimeter ? "SecuredByPerimeter" : (each.value.public_network_access_enabled ? "Enabled" : "Disabled")
       }
     }
   }

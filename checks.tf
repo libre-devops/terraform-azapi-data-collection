@@ -6,7 +6,7 @@
 check "open_endpoints_are_visible" {
   assert {
     condition = alltrue([
-      for e in values(var.data_collection_endpoints) : e.public_network_access_enabled == false
+      for e in values(var.data_collection_endpoints) : e.secured_by_perimeter || !e.public_network_access_enabled
     ])
     error_message = "At least one data collection endpoint has public network access enabled. That is the workable default until an AMPLS fronts it; scope it into a monitor private link scope and disable public access when the private path exists."
   }
