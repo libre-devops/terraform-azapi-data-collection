@@ -1,0 +1,95 @@
+# Provider arguments and blocks this module deliberately does not expose.
+#
+# `just schema-coverage` (and CI) compares every resource in the module with the provider schema and
+# fails on any argument or block the module does not set, any deprecated or removed one it still
+# sets, and a missing timeouts block. A gap left on purpose is listed here with the reason, so the
+# decision is reviewed in the pull request. path is the resource type, then the argument or block,
+# with nested blocks separated by dots. An entry that no longer matches a gap fails the check too.
+#
+# azapi_resource is generic: most of what is excluded below is HTTP plumbing (extra headers and
+# query parameters per verb, a cross-resource mutex, write-only bodies) that the Microsoft.Insights
+# data collection APIs do not use. The module's inputs are those of terraform-azurerm-data-collection,
+# so a caller can switch between the two by changing the source; nothing here is an input there.
+
+exclusions:
+  - path: azapi_resource.create_headers
+    reason: >-
+      Extra request headers. The PUTs for endpoints, rules and associations take none.
+  - path: azapi_resource.create_query_parameters
+    reason: >-
+      Extra query parameters. azapi adds api-version from type; the PUTs take nothing else.
+  - path: azapi_resource.read_headers
+    reason: >-
+      Extra request headers. The GETs take none.
+  - path: azapi_resource.read_query_parameters
+    reason: >-
+      Extra query parameters. The GETs take none besides api-version.
+  - path: azapi_resource.update_headers
+    reason: >-
+      Extra request headers. Updates are PUTs of the same body, which take none.
+  - path: azapi_resource.update_query_parameters
+    reason: >-
+      Extra query parameters. Updates take none besides api-version.
+  - path: azapi_resource.delete_headers
+    reason: >-
+      Extra request headers. The DELETEs take none.
+  - path: azapi_resource.delete_query_parameters
+    reason: >-
+      Extra query parameters. The DELETEs take none besides api-version. ARM's deleteAssociations
+      query parameter on a rule delete is left at its default, as azurerm leaves it.
+  - path: azapi_resource.identity
+    reason: >-
+      Set on endpoints and rules. An association has no managed identity in its API.
+  - path: azapi_resource.location
+    reason: >-
+      Set on endpoints and rules. An association is an extension resource of its target and has no
+      location.
+  - path: azapi_resource.tags
+    reason: >-
+      Set on endpoints and rules. An association is an extension resource of its target and takes no
+      tags.
+  - path: azapi_resource.locks
+    reason: >-
+      A mutex across azapi resources that write to the same parent. Endpoints and rules are
+      independent resources in their resource group, and ARM accepts several associations on one
+      target at once, as it does from azurerm.
+  - path: azapi_resource.retry
+    reason: >-
+      azapi already retries throttling and transient errors. The azurerm module has no retry input,
+      and a rule on a new workspace's custom table succeeds without one (the custom table wait was
+      tried in that module and removed).
+  - path: azapi_resource.ignore_body_changes
+    reason: >-
+      Terraform owns the whole body, as azurerm does: a change made in the portal shows as drift and
+      is put back. azapi rebuilds ignored paths from the live resource through its embedded schema,
+      which has lost data on other resource types in the estate.
+  - path: azapi_resource.ignore_casing
+    reason: >-
+      Left at azapi's default, so casing drift in a returned value shows in the plan rather than
+      being hidden.
+  - path: azapi_resource.ignore_missing_property
+    reason: >-
+      Left at azapi's default (true). None of the three bodies holds a write-only property the
+      service omits on read.
+  - path: azapi_resource.ignore_other_items_in_list
+    reason: >-
+      Deprecated by azapi. The module owns every list in the body (sources, destinations, flows),
+      so entries added outside Terraform show as drift.
+  - path: azapi_resource.list_unique_id_property
+    reason: >-
+      Only matters with ignore_other_items_in_list, which the module does not use.
+  - path: azapi_resource.replace_triggers_external_values
+    reason: >-
+      Nothing outside a resource's own name, parent and location forces a replacement.
+  - path: azapi_resource.replace_triggers_refs
+    reason: >-
+      Deliberately unset. azurerm replaces a rule when its kind changes from one value to another;
+      a new rule has a new immutable id, which callers have baked into ingestion URLs, so this
+      module never replaces a rule on its own. A kind change is sent as an update; if ARM refuses
+      it, replace the rule on purpose with terraform apply -replace.
+  - path: azapi_resource.sensitive_body
+    reason: >-
+      Write-only body. Endpoints, rules and associations hold no secret.
+  - path: azapi_resource.sensitive_body_version
+    reason: >-
+      Only meaningful with sensitive_body, which the module does not use.
