@@ -496,9 +496,9 @@ run "maps_the_rest_of_the_surface" {
   }
 }
 
-# A rule with identity = { type = "None" } has no identity block, and the identities output leaves
+# A rule with identity = { type = "None" } is sent as type None, and the identities output leaves
 # it out.
-run "rule_with_identity_none_has_no_identity" {
+run "rule_with_identity_none_is_sent_as_none" {
   command = apply
 
   variables {
@@ -516,8 +516,8 @@ run "rule_with_identity_none_has_no_identity" {
   }
 
   assert {
-    condition     = length(azapi_resource.data_collection_rule["dcr-ldo-uks-tst-003"].identity) == 0
-    error_message = "A rule with identity type None should have no identity block."
+    condition     = azapi_resource.data_collection_rule["dcr-ldo-uks-tst-003"].identity[0].type == "None"
+    error_message = "A rule with identity type None should be sent as type None."
   }
 
   assert {

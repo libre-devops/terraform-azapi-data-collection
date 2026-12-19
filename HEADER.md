@@ -128,7 +128,7 @@ Every rule gets a system-assigned managed identity unless its `identity` says ot
 | `identity` | Sent to ARM | `data_collection_rule_identities` |
 |---|---|---|
 | unset (the default) | `SystemAssigned` | the system identity's principal and tenant ids |
-| `{ type = "None" }` | no identity | no entry for the rule |
+| `{ type = "None" }` | `None`, which removes an identity the rule has | no entry for the rule |
 | `{ type = "UserAssigned", identity_ids = [...] }` | `UserAssigned` with the ids | a null principal id |
 | `{ type = "SystemAssigned, UserAssigned", identity_ids = [...] }` | both | the system identity's principal and tenant ids |
 
@@ -174,7 +174,7 @@ Where it is not one to one:
 - **`SecuredByPerimeter` has its own flag.** `secured_by_perimeter = true` sends
   `SecuredByPerimeter` and takes precedence over `public_network_access_enabled`.
 - **A rule's identity.** A rule without `identity` gets a system-assigned identity, and
-  `identity = { type = "None" }` sends no identity block. `identity.type` is required when
+  `identity = { type = "None" }` is sent as identity type `None`. `identity.type` is required when
   `identity` is set.
 - **ARM properties azurerm 5 does not model** are not inputs here either: `agentSettings`,
   `references` (enrichment data), a data source's own `transformKql`, a firewall log's

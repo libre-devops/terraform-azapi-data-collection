@@ -52,8 +52,11 @@ run "rule_identity_none_gives_no_identity" {
   }
 
   assert {
-    condition     = length(azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].identity) == 0
-    error_message = "identity = { type = \"None\" } should leave the rule with no identity block."
+    condition = (
+      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].identity[0].type == "None" &&
+      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].identity[0].identity_ids == null
+    )
+    error_message = "identity = { type = \"None\" } should be sent as type None with no ids, so ARM removes an identity the rule has."
   }
 
   assert {

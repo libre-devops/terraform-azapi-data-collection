@@ -29,7 +29,7 @@ output "data_collection_rule_identities" {
   value = { for k, v in azapi_resource.data_collection_rule : k => {
     principal_id = try(v.identity[0].principal_id, null)
     tenant_id    = try(v.identity[0].tenant_id, null)
-  } if local.rule_identities[k] != null }
+  } if local.rule_identities[k].type != "None" }
 }
 
 output "data_collection_rule_ids" {

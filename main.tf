@@ -11,11 +11,12 @@
 # -------------------------------------------------------------------------------------------------
 
 locals {
-  # System-assigned unless the caller says otherwise: identity = { type = "None" } opts out.
+  # System-assigned unless the caller says otherwise. identity = { type = "None" } is sent as type
+  # None rather than left out: ARM keeps an identity the rule already has when a PUT leaves the
+  # identity property out.
   rule_identities = {
     for k, r in var.data_collection_rules : k => (
-      r.identity == null ? { type = "SystemAssigned", identity_ids = tolist(null) } :
-      r.identity.type == "None" ? null : r.identity
+      r.identity == null ? { type = "SystemAssigned", identity_ids = tolist(null) } : r.identity
     )
   }
 }
@@ -79,12 +80,9 @@ resource "azapi_resource" "data_collection_rule" {
   location  = var.location
   tags      = var.tags
 
-  dynamic "identity" {
-    for_each = local.rule_identities[each.key] == null ? [] : [local.rule_identities[each.key]]
-    content {
-      type         = identity.value.type
-      identity_ids = identity.value.identity_ids
-    }
+  identity {
+    type         = local.rule_identities[each.key].type
+    identity_ids = local.rule_identities[each.key].identity_ids
   }
 
   body = {
