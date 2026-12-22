@@ -14,9 +14,9 @@
 
 # Terraform Azure Data Collection (azapi)
 
-Azure Monitor data collection endpoints, rules, and associations through azapi, with the inputs and
-outputs of [terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection)
-and a system-assigned identity on every rule by default.
+Azure Monitor data collection endpoints, rules, and associations through azapi: the inputs and
+outputs of [terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection),
+plus multi-stage transformations on the agent and at ingestion.
 
 [![CI](https://github.com/libre-devops/terraform-azapi-data-collection/actions/workflows/ci.yml/badge.svg)](https://github.com/libre-devops/terraform-azapi-data-collection/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/libre-devops/terraform-azapi-data-collection?sort=semver&label=release)](https://github.com/libre-devops/terraform-azapi-data-collection/releases/latest)
@@ -25,12 +25,13 @@ and a system-assigned identity on every rule by default.
 
 ---
 
-> **Retired.** Use [terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection)
-> for new work. This module was built to give a data collection endpoint a managed identity, and
-> ARM accepts none on that resource type. The azurerm module covers the rest: a system-assigned
-> identity on every rule by default, and `SecuredByPerimeter` on an endpoint. 5.1.0 is the last
-> release and the repository is archived. One thing only this module does: a rule with both a
-> system-assigned and a user-assigned identity, which azurerm does not accept.
+## Which module to use
+
+Use this one for multi-stage transformations, which azurerm has no arguments for, or for a rule with
+both a system-assigned and a user-assigned identity. For everything else use
+[terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection),
+which keeps the rules on azurerm's own resources. The inputs are the same, so you can start there and
+[move here](#moving-from-terraform-azurerm-data-collection) when you need to.
 
 ## Overview
 
@@ -45,6 +46,8 @@ holds the invariants:
   Azure Monitor metrics, monitor accounts, event hubs, storage blob and table variants), data
   flows with ingestion-time `transform_kql`, and custom stream declarations keyed by stream
   name.
+- **Multi-stage transformations (preview)**: filter, parse, map and aggregate on the agent, before
+  data is sent, and run KQL at ingestion (see [Transformations](#transformations)).
 - **Invariants held at plan time**: every rule needs at least one destination and one data
   flow; endpoint references are by in-module key or external id, never both; sampling
   frequencies stay in Azure's 1 to 1800 second window; kinds are validated. azapi then checks
@@ -115,10 +118,108 @@ module "data_collection" {
 The inputs and outputs have the azurerm module's names and types, so a caller switches by changing
 `source` (see
 [Moving from terraform-azurerm-data-collection](#moving-from-terraform-azurerm-data-collection)).
-Two things differ: a rule is system-assigned unless its `identity` says otherwise, and an endpoint
-takes no identity.
 The azapi provider needs configuring in the root module, with the same authentication as azurerm
 (for example `provider "azapi" { use_oidc = true }`).
+
+## Transformations
+
+There are three kinds, and a rule can mix the first two across its data flows:
+
+| Kind | Input | Runs |
+|---|---|---|
+| Single KQL query | `transform_kql` on a data flow | at ingestion |
+| Multi-stage (preview) | `transformations` on the rule, named by `transform` on a source or a flow | on the agent, at ingestion, or both |
+| Workspace | a rule of kind `WorkspaceTransforms` with `transform_kql` on its flows | at ingestion, on data that reaches the workspace without a rule |
+
+This rule keeps `auth` messages and anything at warning or worse on the machine itself, then drops
+cron noise at ingestion:
+
+```hcl
+data_collection_rules = {
+  (local.dcr_name) = {
+    kind = "Linux"
+
+    data_sources = {
+      syslogs = [{
+        name           = "syslog"
+        streams        = ["Microsoft-Syslog"]
+        facility_names = ["*"]
+        log_levels     = ["*"]
+        transform      = "keep_auth_and_warnings"
+      }]
+    }
+
+    destinations = {
+      log_analytics = [{
+        name                  = "law-central"
+        workspace_resource_id = module.log_analytics.workspace_ids[local.law_name]
+      }]
+    }
+
+    data_flows = [{
+      streams      = ["Microsoft-Syslog"]
+      destinations = ["law-central"]
+      transform    = "drop_cron"
+    }]
+
+    transformations = {
+      "keep_auth_and_warnings" = {
+        header_processor = { processor = "header.Syslog" }
+        processors = [{
+          processor = "filter.Basic"
+          configuration_json = jsonencode({
+            any = [
+              { all = [{ columnName = "Facility", operator = "==", value = "auth" }] },
+              { all = [{ columnName = "SeverityNumber", operator = "<=", value = "4" }] },
+            ]
+          })
+        }]
+      }
+
+      "drop_cron" = {
+        header_processor = {
+          processor          = "header.StandardStream"
+          configuration_json = jsonencode({ streamId = "Microsoft-Syslog" })
+        }
+        processors = [{
+          processor          = "transform.KQL"
+          configuration_json = jsonencode({ expression = "source | where ProcessName != 'CRON'" })
+        }]
+      }
+    }
+  }
+}
+```
+
+`configuration_json` is the `configuration` object from the
+[processor reference](https://learn.microsoft.com/azure/azure-monitor/data-collection/data-collection-rule-structure#processor-types),
+so a processor added to the preview needs no new release of this module. The names, the pairing of
+headers with sources and flows, and every `transform` reference are checked at plan.
+
+Azure is stricter than the reference in a few places:
+
+- **Write a filter's `value` as a string**, numbers included: `"4"`, not `4`. A number is refused
+  with `Field is invalid`.
+- **A transformation that changes the columns needs a `Custom-` stream.** `map.*`, `parse.*`,
+  `enrich.*` and `aggregate.Basic` do; `filter.Basic` does not, so it can stay on
+  `Microsoft-Syslog`. Set the source's `streams` to a `Custom-` name and give the data flow an
+  `output_stream`.
+- **Do not add that stream to `stream_declarations`.** The transformation defines its columns.
+  Streams from `log_files` are the exception.
+- **At ingestion only `transform.KQL` and `scan.SensitiveInfo` are accepted.** The other processors
+  run on the agent.
+
+On the agent, transformations need a current Azure Monitor Agent. Aggregated data has its own shape,
+so send it to its own custom table, which must exist first.
+
+Removing `transform` or `transformations` moves the rule back to `data_collection_rule_api_version`
+and sends it without them.
+
+A workspace transformation rule takes effect once the workspace names it: set
+`data_collection_rule_id` in
+[terraform-azurerm-log-analytics-workspace](https://github.com/libre-devops/terraform-azurerm-log-analytics-workspace).
+The rule and the workspace refer to each other, so write one of the two ids as a string rather than
+a module output.
 
 ## Network security perimeter
 
@@ -171,6 +272,8 @@ leaves out the same lists and objects, but sends an unset description as an empt
 | `log_analytics`, `monitor_accounts` | `destinations.logAnalytics`, `destinations.monitoringAccounts` |
 | `storage_blobs`, `storage_blobs_direct`, `storage_tables_direct` | `destinations.storageAccounts`, `destinations.storageBlobsDirect`, `destinations.storageTablesDirect` |
 | `data_flows` | `properties.dataFlows` |
+| `transformations` | `properties.transformations`, each with `name`, `headerProcessor` and `processors`; `configuration_json` is decoded into `configuration` |
+| `transform` on a source or a flow | `transform` on the same object |
 | association `rule` or `rule_id`, `endpoint` or `endpoint_id`, `description` | `properties.dataCollectionRuleId`, `properties.dataCollectionEndpointId`, `properties.description`, under the target resource |
 
 Where it is not one to one:
@@ -183,10 +286,14 @@ Where it is not one to one:
 - **A rule's identity.** A rule without `identity` gets a system-assigned identity, and
   `identity = { type = "None" }` is sent as identity type `None`. `identity.type` is required when
   `identity` is set.
-- **ARM properties azurerm 5 does not model** are not inputs here either: `agentSettings`,
-  `references` (enrichment data), a data source's own `transformKql`, a firewall log's
+- **Other ARM properties azurerm 5 does not model** are not inputs here either: `agentSettings`,
+  `references` (enrichment data), a data source's own `transformKql` (deprecated in ARM), a firewall log's
   `profileFilter`, a flow's `captureOverflow`, and the `microsoftFabric` and `azureDataExplorer`
   destinations.
+- **Removing an input is always sent.** azapi drops a planned change when nothing left in the body
+  differs from Azure, so an input that goes from set to unset would stay in place there. Each
+  resource carries a hash of its inputs in `response_export_values` (`configSha256`), which makes
+  azapi send the change.
 - **A rule's kind change is an update.** azurerm replaces a rule whose `kind` changes from one value
   to another. A new rule has a new immutable id, so this module never replaces a rule on its own; if
   ARM refuses the change, replace the rule on purpose with `terraform apply -replace`.
@@ -205,10 +312,13 @@ release of this module:
 |---|---|---|
 | `data_collection_endpoint_api_version` | `Microsoft.Insights/dataCollectionEndpoints` | `2023-03-11` |
 | `data_collection_rule_api_version` | `Microsoft.Insights/dataCollectionRules` | `2023-03-11` |
+| `data_collection_rule_transformations_api_version` | `Microsoft.Insights/dataCollectionRules`, for rules with `transformations` | `2025-05-11` |
 | `data_collection_rule_association_api_version` | `Microsoft.Insights/dataCollectionRuleAssociations` | `2023-03-11` |
 
 2023-03-11 is the oldest version Microsoft Learn lists for a data collection endpoint in a network
-security perimeter, and the version azurerm 5 uses for all three types. `schema_validation_enabled`
+security perimeter, and the version azurerm 5 uses for all three types. Transformations need
+2025-05-11 or later, which azapi 2.14 does not have in its schema, so a rule that uses them skips the
+schema check and is checked by ARM at apply instead. `schema_validation_enabled`
 (default `true`) checks every body against the schema embedded in the azapi provider at plan. azapi
 refuses an api-version its embedded schema does not know, so set it to `false` to use a newer
 version than the installed azapi knows, or upgrade azapi.
@@ -216,6 +326,21 @@ version than the installed azapi knows, or upgrade azapi.
 The azapi floor is 2.12.0, for the moved blocks below: azapi 2.8.0 to 2.11.x refused moves from
 azurerm on Terraform's resource identity check (azapi GH-1175, fixed in 2.12.0). The tests pass on
 exactly 2.12.0 with schema validation on.
+
+## Upgrading from 5.1.0 to 5.2.0
+
+No input changes, and nothing is replaced. The first plan updates every endpoint, rule and
+association in place, because each gains the input hash described above; the body sent to Azure is
+the same. Immutable ids and endpoint URLs show as `(known after apply)` in that one plan and keep
+their values.
+
+**Read that plan if you removed an input since your first apply.** 5.1.0 and earlier planned no
+change when an input went from set to unset, such as a `transform_kql` taken off a data flow, so
+Azure may still have the old value. This upgrade removes it.
+
+New inputs: `transformations` on a rule, `transform` on the agent data sources and data flows,
+`data_collection_rule_transformations_api_version`, and `timeouts` on endpoints, rules and
+associations.
 
 ## Upgrading from 5.0.x to 5.1.0
 
@@ -303,9 +428,10 @@ is Log Analytics ingestion, and the complete example also runs a small VM.
 - [`examples/minimal`](./examples/minimal): one endpoint and one Linux rule shipping syslog and
   core performance counters to Log Analytics.
 - [`examples/complete`](./examples/complete): an endpoint, Linux and Windows rules with transforms,
-  managed identity and platform metrics, and both association kinds against a real VM.
+  a rule with a multi-stage transformation, managed identity and platform metrics, and both
+  association kinds against a real VM.
 
-Both follow the azurerm module's examples.
+Both start from the azurerm module's examples.
 
 ## Developing
 

@@ -14,9 +14,9 @@
 
 # Terraform Azure Data Collection (azapi)
 
-Azure Monitor data collection endpoints, rules, and associations through azapi, with the inputs and
-outputs of [terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection)
-and a system-assigned identity on every rule by default.
+Azure Monitor data collection endpoints, rules, and associations through azapi: the inputs and
+outputs of [terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection),
+plus multi-stage transformations on the agent and at ingestion.
 
 [![CI](https://github.com/libre-devops/terraform-azapi-data-collection/actions/workflows/ci.yml/badge.svg)](https://github.com/libre-devops/terraform-azapi-data-collection/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/libre-devops/terraform-azapi-data-collection?sort=semver&label=release)](https://github.com/libre-devops/terraform-azapi-data-collection/releases/latest)
@@ -25,12 +25,13 @@ and a system-assigned identity on every rule by default.
 
 ---
 
-> **Retired.** Use [terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection)
-> for new work. This module was built to give a data collection endpoint a managed identity, and
-> ARM accepts none on that resource type. The azurerm module covers the rest: a system-assigned
-> identity on every rule by default, and `SecuredByPerimeter` on an endpoint. 5.1.0 is the last
-> release and the repository is archived. One thing only this module does: a rule with both a
-> system-assigned and a user-assigned identity, which azurerm does not accept.
+## Which module to use
+
+Use this one for multi-stage transformations, which azurerm has no arguments for, or for a rule with
+both a system-assigned and a user-assigned identity. For everything else use
+[terraform-azurerm-data-collection](https://github.com/libre-devops/terraform-azurerm-data-collection),
+which keeps the rules on azurerm's own resources. The inputs are the same, so you can start there and
+[move here](#moving-from-terraform-azurerm-data-collection) when you need to.
 
 ## Overview
 
@@ -45,6 +46,8 @@ holds the invariants:
   Azure Monitor metrics, monitor accounts, event hubs, storage blob and table variants), data
   flows with ingestion-time `transform_kql`, and custom stream declarations keyed by stream
   name.
+- **Multi-stage transformations (preview)**: filter, parse, map and aggregate on the agent, before
+  data is sent, and run KQL at ingestion (see [Transformations](#transformations)).
 - **Invariants held at plan time**: every rule needs at least one destination and one data
   flow; endpoint references are by in-module key or external id, never both; sampling
   frequencies stay in Azure's 1 to 1800 second window; kinds are validated. azapi then checks
@@ -115,10 +118,108 @@ module "data_collection" {
 The inputs and outputs have the azurerm module's names and types, so a caller switches by changing
 `source` (see
 [Moving from terraform-azurerm-data-collection](#moving-from-terraform-azurerm-data-collection)).
-Two things differ: a rule is system-assigned unless its `identity` says otherwise, and an endpoint
-takes no identity.
 The azapi provider needs configuring in the root module, with the same authentication as azurerm
 (for example `provider "azapi" { use_oidc = true }`).
+
+## Transformations
+
+There are three kinds, and a rule can mix the first two across its data flows:
+
+| Kind | Input | Runs |
+|---|---|---|
+| Single KQL query | `transform_kql` on a data flow | at ingestion |
+| Multi-stage (preview) | `transformations` on the rule, named by `transform` on a source or a flow | on the agent, at ingestion, or both |
+| Workspace | a rule of kind `WorkspaceTransforms` with `transform_kql` on its flows | at ingestion, on data that reaches the workspace without a rule |
+
+This rule keeps `auth` messages and anything at warning or worse on the machine itself, then drops
+cron noise at ingestion:
+
+```hcl
+data_collection_rules = {
+  (local.dcr_name) = {
+    kind = "Linux"
+
+    data_sources = {
+      syslogs = [{
+        name           = "syslog"
+        streams        = ["Microsoft-Syslog"]
+        facility_names = ["*"]
+        log_levels     = ["*"]
+        transform      = "keep_auth_and_warnings"
+      }]
+    }
+
+    destinations = {
+      log_analytics = [{
+        name                  = "law-central"
+        workspace_resource_id = module.log_analytics.workspace_ids[local.law_name]
+      }]
+    }
+
+    data_flows = [{
+      streams      = ["Microsoft-Syslog"]
+      destinations = ["law-central"]
+      transform    = "drop_cron"
+    }]
+
+    transformations = {
+      "keep_auth_and_warnings" = {
+        header_processor = { processor = "header.Syslog" }
+        processors = [{
+          processor = "filter.Basic"
+          configuration_json = jsonencode({
+            any = [
+              { all = [{ columnName = "Facility", operator = "==", value = "auth" }] },
+              { all = [{ columnName = "SeverityNumber", operator = "<=", value = "4" }] },
+            ]
+          })
+        }]
+      }
+
+      "drop_cron" = {
+        header_processor = {
+          processor          = "header.StandardStream"
+          configuration_json = jsonencode({ streamId = "Microsoft-Syslog" })
+        }
+        processors = [{
+          processor          = "transform.KQL"
+          configuration_json = jsonencode({ expression = "source | where ProcessName != 'CRON'" })
+        }]
+      }
+    }
+  }
+}
+```
+
+`configuration_json` is the `configuration` object from the
+[processor reference](https://learn.microsoft.com/azure/azure-monitor/data-collection/data-collection-rule-structure#processor-types),
+so a processor added to the preview needs no new release of this module. The names, the pairing of
+headers with sources and flows, and every `transform` reference are checked at plan.
+
+Azure is stricter than the reference in a few places:
+
+- **Write a filter's `value` as a string**, numbers included: `"4"`, not `4`. A number is refused
+  with `Field is invalid`.
+- **A transformation that changes the columns needs a `Custom-` stream.** `map.*`, `parse.*`,
+  `enrich.*` and `aggregate.Basic` do; `filter.Basic` does not, so it can stay on
+  `Microsoft-Syslog`. Set the source's `streams` to a `Custom-` name and give the data flow an
+  `output_stream`.
+- **Do not add that stream to `stream_declarations`.** The transformation defines its columns.
+  Streams from `log_files` are the exception.
+- **At ingestion only `transform.KQL` and `scan.SensitiveInfo` are accepted.** The other processors
+  run on the agent.
+
+On the agent, transformations need a current Azure Monitor Agent. Aggregated data has its own shape,
+so send it to its own custom table, which must exist first.
+
+Removing `transform` or `transformations` moves the rule back to `data_collection_rule_api_version`
+and sends it without them.
+
+A workspace transformation rule takes effect once the workspace names it: set
+`data_collection_rule_id` in
+[terraform-azurerm-log-analytics-workspace](https://github.com/libre-devops/terraform-azurerm-log-analytics-workspace).
+The rule and the workspace refer to each other, so write one of the two ids as a string rather than
+a module output.
 
 ## Network security perimeter
 
@@ -171,6 +272,8 @@ leaves out the same lists and objects, but sends an unset description as an empt
 | `log_analytics`, `monitor_accounts` | `destinations.logAnalytics`, `destinations.monitoringAccounts` |
 | `storage_blobs`, `storage_blobs_direct`, `storage_tables_direct` | `destinations.storageAccounts`, `destinations.storageBlobsDirect`, `destinations.storageTablesDirect` |
 | `data_flows` | `properties.dataFlows` |
+| `transformations` | `properties.transformations`, each with `name`, `headerProcessor` and `processors`; `configuration_json` is decoded into `configuration` |
+| `transform` on a source or a flow | `transform` on the same object |
 | association `rule` or `rule_id`, `endpoint` or `endpoint_id`, `description` | `properties.dataCollectionRuleId`, `properties.dataCollectionEndpointId`, `properties.description`, under the target resource |
 
 Where it is not one to one:
@@ -183,10 +286,14 @@ Where it is not one to one:
 - **A rule's identity.** A rule without `identity` gets a system-assigned identity, and
   `identity = { type = "None" }` is sent as identity type `None`. `identity.type` is required when
   `identity` is set.
-- **ARM properties azurerm 5 does not model** are not inputs here either: `agentSettings`,
-  `references` (enrichment data), a data source's own `transformKql`, a firewall log's
+- **Other ARM properties azurerm 5 does not model** are not inputs here either: `agentSettings`,
+  `references` (enrichment data), a data source's own `transformKql` (deprecated in ARM), a firewall log's
   `profileFilter`, a flow's `captureOverflow`, and the `microsoftFabric` and `azureDataExplorer`
   destinations.
+- **Removing an input is always sent.** azapi drops a planned change when nothing left in the body
+  differs from Azure, so an input that goes from set to unset would stay in place there. Each
+  resource carries a hash of its inputs in `response_export_values` (`configSha256`), which makes
+  azapi send the change.
 - **A rule's kind change is an update.** azurerm replaces a rule whose `kind` changes from one value
   to another. A new rule has a new immutable id, so this module never replaces a rule on its own; if
   ARM refuses the change, replace the rule on purpose with `terraform apply -replace`.
@@ -205,10 +312,13 @@ release of this module:
 |---|---|---|
 | `data_collection_endpoint_api_version` | `Microsoft.Insights/dataCollectionEndpoints` | `2023-03-11` |
 | `data_collection_rule_api_version` | `Microsoft.Insights/dataCollectionRules` | `2023-03-11` |
+| `data_collection_rule_transformations_api_version` | `Microsoft.Insights/dataCollectionRules`, for rules with `transformations` | `2025-05-11` |
 | `data_collection_rule_association_api_version` | `Microsoft.Insights/dataCollectionRuleAssociations` | `2023-03-11` |
 
 2023-03-11 is the oldest version Microsoft Learn lists for a data collection endpoint in a network
-security perimeter, and the version azurerm 5 uses for all three types. `schema_validation_enabled`
+security perimeter, and the version azurerm 5 uses for all three types. Transformations need
+2025-05-11 or later, which azapi 2.14 does not have in its schema, so a rule that uses them skips the
+schema check and is checked by ARM at apply instead. `schema_validation_enabled`
 (default `true`) checks every body against the schema embedded in the azapi provider at plan. azapi
 refuses an api-version its embedded schema does not know, so set it to `false` to use a newer
 version than the installed azapi knows, or upgrade azapi.
@@ -216,6 +326,21 @@ version than the installed azapi knows, or upgrade azapi.
 The azapi floor is 2.12.0, for the moved blocks below: azapi 2.8.0 to 2.11.x refused moves from
 azurerm on Terraform's resource identity check (azapi GH-1175, fixed in 2.12.0). The tests pass on
 exactly 2.12.0 with schema validation on.
+
+## Upgrading from 5.1.0 to 5.2.0
+
+No input changes, and nothing is replaced. The first plan updates every endpoint, rule and
+association in place, because each gains the input hash described above; the body sent to Azure is
+the same. Immutable ids and endpoint URLs show as `(known after apply)` in that one plan and keep
+their values.
+
+**Read that plan if you removed an input since your first apply.** 5.1.0 and earlier planned no
+change when an input went from set to unset, such as a `transform_kql` taken off a data flow, so
+Azure may still have the old value. This upgrade removes it.
+
+New inputs: `transformations` on a rule, `transform` on the agent data sources and data flows,
+`data_collection_rule_transformations_api_version`, and `timeouts` on endpoints, rules and
+associations.
 
 ## Upgrading from 5.0.x to 5.1.0
 
@@ -303,9 +428,10 @@ is Log Analytics ingestion, and the complete example also runs a small VM.
 - [`examples/minimal`](./examples/minimal): one endpoint and one Linux rule shipping syslog and
   core performance counters to Log Analytics.
 - [`examples/complete`](./examples/complete): an endpoint, Linux and Windows rules with transforms,
-  managed identity and platform metrics, and both association kinds against a real VM.
+  a rule with a multi-stage transformation, managed identity and platform metrics, and both
+  association kinds against a real VM.
 
-Both follow the azurerm module's examples.
+Both start from the azurerm module's examples.
 
 ## Developing
 
@@ -376,14 +502,15 @@ No modules.
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_data_collection_endpoint_api_version"></a> [data\_collection\_endpoint\_api\_version](#input\_data\_collection\_endpoint\_api\_version) | api-version for Microsoft.Insights/dataCollectionEndpoints. Defaults to 2023-03-11, the oldest version Microsoft Learn lists for a data collection endpoint in a network security perimeter, and the version azurerm 5 uses for the same resource. Bump it from the root module; a version newer than the installed azapi's embedded schema needs schema\_validation\_enabled = false or a newer azapi. | `string` | `"2023-03-11"` | no |
-| <a name="input_data_collection_endpoints"></a> [data\_collection\_endpoints](#input\_data\_collection\_endpoints) | Map of data collection endpoints keyed by name (dce-...). Endpoints front the ingestion and<br/>configuration access paths for data collection rules: rules that use stream declarations,<br/>log files, IIS logs, or Prometheus forwarding need one, and AMPLS private ingestion scopes<br/>one. public\_network\_access\_enabled defaults to true because a private endpoint only works<br/>once an AMPLS (monitor-private-link-scope module) fronts it; flip it off when that plumbing<br/>exists. An endpoint has no managed identity: ARM accepts none on<br/>Microsoft.Insights/dataCollectionEndpoints.<br/><br/>Set secured\_by\_perimeter = true to select SecuredByPerimeter for this endpoint.<br/>It takes precedence over public\_network\_access\_enabled. Manage the perimeter association<br/>separately. The default is false. | <pre>map(object({<br/>    kind                          = optional(string)<br/>    description                   = optional(string)<br/>    public_network_access_enabled = optional(bool, true)<br/>    secured_by_perimeter          = optional(bool, false)<br/>  }))</pre> | `{}` | no |
+| <a name="input_data_collection_endpoints"></a> [data\_collection\_endpoints](#input\_data\_collection\_endpoints) | Map of data collection endpoints keyed by name (dce-...). Endpoints front the ingestion and<br/>configuration access paths for data collection rules: rules that use stream declarations,<br/>log files, IIS logs, or Prometheus forwarding need one, and AMPLS private ingestion scopes<br/>one. public\_network\_access\_enabled defaults to true because a private endpoint only works<br/>once an AMPLS (monitor-private-link-scope module) fronts it; flip it off when that plumbing<br/>exists. An endpoint has no managed identity: ARM accepts none on<br/>Microsoft.Insights/dataCollectionEndpoints.<br/><br/>Set secured\_by\_perimeter = true to select SecuredByPerimeter for this endpoint.<br/>It takes precedence over public\_network\_access\_enabled. Manage the perimeter association<br/>separately. The default is false.<br/><br/>timeouts takes create, read, update and delete; a key left unset uses azurerm's value for the<br/>same resource (30m to create, update and delete, 5m to read). | <pre>map(object({<br/>    kind                          = optional(string)<br/>    description                   = optional(string)<br/>    public_network_access_enabled = optional(bool, true)<br/>    secured_by_perimeter          = optional(bool, false)<br/><br/>    timeouts = optional(object({<br/>      create = optional(string)<br/>      read   = optional(string)<br/>      update = optional(string)<br/>      delete = optional(string)<br/>    }), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_data_collection_rule_api_version"></a> [data\_collection\_rule\_api\_version](#input\_data\_collection\_rule\_api\_version) | api-version for Microsoft.Insights/dataCollectionRules. Defaults to 2023-03-11, the version azurerm 5 uses for the same resource. Bump it from the root module; a version newer than the installed azapi's embedded schema needs schema\_validation\_enabled = false or a newer azapi. | `string` | `"2023-03-11"` | no |
 | <a name="input_data_collection_rule_association_api_version"></a> [data\_collection\_rule\_association\_api\_version](#input\_data\_collection\_rule\_association\_api\_version) | api-version for Microsoft.Insights/dataCollectionRuleAssociations. Defaults to 2023-03-11, the version azurerm 5 uses for the same resource. Bump it from the root module; a version newer than the installed azapi's embedded schema needs schema\_validation\_enabled = false or a newer azapi. | `string` | `"2023-03-11"` | no |
-| <a name="input_data_collection_rule_associations"></a> [data\_collection\_rule\_associations](#input\_data\_collection\_rule\_associations) | Map of associations keyed by association name, binding a target resource (VM, VMSS, AKS<br/>node pool, Arc machine) to a rule or an endpoint. target\_resource\_id follows the pass-ids<br/>principle. Reference an in-module rule or endpoint by map key (rule / endpoint) or an<br/>external one by id (rule\_id / endpoint\_id); exactly one of the four per association. Azure<br/>requires an endpoint association to be named configurationAccessEndpoint, one per target. | <pre>map(object({<br/>    target_resource_id = string<br/><br/>    rule        = optional(string)<br/>    rule_id     = optional(string)<br/>    endpoint    = optional(string)<br/>    endpoint_id = optional(string)<br/><br/>    description = optional(string)<br/>  }))</pre> | `{}` | no |
-| <a name="input_data_collection_rules"></a> [data\_collection\_rules](#input\_data\_collection\_rules) | Map of data collection rules keyed by name (dcr-...). The full typed surface: data\_sources<br/>(all ten kinds), destinations (all eight kinds), data\_flows with optional KQL transforms,<br/>and stream\_declarations keyed by stream name for custom text or JSON streams. Reference an<br/>in-module endpoint by map key (data\_collection\_endpoint) or an external one by id<br/>(data\_collection\_endpoint\_id). CUSTOM TABLE PREREQUISITE: a flow whose output stream is<br/>Custom-<Table>\_CL needs that custom table to already exist in the destination workspace or<br/>ARM refuses the rule (InvalidPayload, table not available). The Libre DevOps<br/>log-analytics-workspace module creates custom tables natively (custom\_tables, via<br/>azurerm\_log\_analytics\_workspace\_table\_custom\_log); reference its custom\_table\_ids so the<br/>table lands before the rule. ARM takes one event hub under data\_import, so<br/>event\_hub\_data\_sources holds exactly one entry. identity: leave it unset for a<br/>system-assigned managed identity; { type = "None" } gives the rule no identity; UserAssigned<br/>or "SystemAssigned, UserAssigned" take identity\_ids. | <pre>map(object({<br/>    kind        = optional(string)<br/>    description = optional(string)<br/><br/>    data_collection_endpoint    = optional(string)<br/>    data_collection_endpoint_id = optional(string)<br/><br/>    # Identity. Unset means SystemAssigned; type "None" means no identity.<br/>    identity = optional(object({<br/>      type         = string<br/>      identity_ids = optional(list(string))<br/>    }))<br/><br/>    stream_declarations = optional(map(object({<br/>      columns = list(object({<br/>        name = string<br/>        type = string<br/>      }))<br/>    })), {})<br/><br/>    data_sources = optional(object({<br/>      data_import = optional(object({<br/>        event_hub_data_sources = list(object({<br/>          name           = string<br/>          stream         = string<br/>          consumer_group = optional(string)<br/>        }))<br/>      }))<br/><br/>      extensions = optional(list(object({<br/>        name               = string<br/>        extension_name     = string<br/>        streams            = list(string)<br/>        extension_json     = optional(string)<br/>        input_data_sources = optional(list(string))<br/>      })), [])<br/><br/>      iis_logs = optional(list(object({<br/>        name            = string<br/>        streams         = list(string)<br/>        log_directories = optional(list(string))<br/>      })), [])<br/><br/>      log_files = optional(list(object({<br/>        name          = string<br/>        streams       = list(string)<br/>        file_patterns = list(string)<br/>        format        = optional(string, "text")<br/><br/>        settings = optional(object({<br/>          text = object({<br/>            record_start_timestamp_format = string<br/>          })<br/>        }))<br/>      })), [])<br/><br/>      performance_counters = optional(list(object({<br/>        name                          = string<br/>        streams                       = list(string)<br/>        counter_specifiers            = list(string)<br/>        sampling_frequency_in_seconds = optional(number, 60)<br/>      })), [])<br/><br/>      platform_telemetries = optional(list(object({<br/>        name    = string<br/>        streams = list(string)<br/>      })), [])<br/><br/>      prometheus_forwarders = optional(list(object({<br/>        name    = string<br/>        streams = list(string)<br/><br/>        label_include_filters = optional(list(object({<br/>          label = string<br/>          value = string<br/>        })), [])<br/>      })), [])<br/><br/>      syslogs = optional(list(object({<br/>        name           = string<br/>        streams        = list(string)<br/>        facility_names = list(string)<br/>        log_levels     = list(string)<br/>      })), [])<br/><br/>      windows_event_logs = optional(list(object({<br/>        name           = string<br/>        streams        = list(string)<br/>        x_path_queries = list(string)<br/>      })), [])<br/><br/>      windows_firewall_logs = optional(list(object({<br/>        name    = string<br/>        streams = list(string)<br/>      })), [])<br/>    }))<br/><br/>    destinations = object({<br/>      azure_monitor_metrics = optional(object({<br/>        name = string<br/>      }))<br/><br/>      event_hub = optional(object({<br/>        name         = string<br/>        event_hub_id = string<br/>      }))<br/><br/>      event_hub_direct = optional(object({<br/>        name         = string<br/>        event_hub_id = string<br/>      }))<br/><br/>      log_analytics = optional(list(object({<br/>        name                  = string<br/>        workspace_resource_id = string<br/>      })), [])<br/><br/>      monitor_accounts = optional(list(object({<br/>        name               = string<br/>        monitor_account_id = string<br/>      })), [])<br/><br/>      storage_blobs = optional(list(object({<br/>        name               = string<br/>        storage_account_id = string<br/>        container_name     = string<br/>      })), [])<br/><br/>      storage_blobs_direct = optional(list(object({<br/>        name               = string<br/>        storage_account_id = string<br/>        container_name     = string<br/>      })), [])<br/><br/>      storage_tables_direct = optional(list(object({<br/>        name               = string<br/>        storage_account_id = string<br/>        table_name         = string<br/>      })), [])<br/>    })<br/><br/>    data_flows = list(object({<br/>      streams      = list(string)<br/>      destinations = list(string)<br/><br/>      built_in_transform = optional(string)<br/>      output_stream      = optional(string)<br/>      transform_kql      = optional(string)<br/>    }))<br/>  }))</pre> | `{}` | no |
+| <a name="input_data_collection_rule_associations"></a> [data\_collection\_rule\_associations](#input\_data\_collection\_rule\_associations) | Map of associations keyed by association name, binding a target resource (VM, VMSS, AKS<br/>node pool, Arc machine) to a rule or an endpoint. target\_resource\_id follows the pass-ids<br/>principle. Reference an in-module rule or endpoint by map key (rule / endpoint) or an<br/>external one by id (rule\_id / endpoint\_id); exactly one of the four per association. Azure<br/>requires an endpoint association to be named configurationAccessEndpoint, one per target.<br/>timeouts works as it does on data\_collection\_endpoints. | <pre>map(object({<br/>    target_resource_id = string<br/><br/>    rule        = optional(string)<br/>    rule_id     = optional(string)<br/>    endpoint    = optional(string)<br/>    endpoint_id = optional(string)<br/><br/>    description = optional(string)<br/><br/>    timeouts = optional(object({<br/>      create = optional(string)<br/>      read   = optional(string)<br/>      update = optional(string)<br/>      delete = optional(string)<br/>    }), {})<br/>  }))</pre> | `{}` | no |
+| <a name="input_data_collection_rule_transformations_api_version"></a> [data\_collection\_rule\_transformations\_api\_version](#input\_data\_collection\_rule\_transformations\_api\_version) | api-version for Microsoft.Insights/dataCollectionRules on a rule that has transformations. Defaults to 2025-05-11, the oldest version that takes them. Rules without transformations use data\_collection\_rule\_api\_version. | `string` | `"2025-05-11"` | no |
+| <a name="input_data_collection_rules"></a> [data\_collection\_rules](#input\_data\_collection\_rules) | Map of data collection rules keyed by name (dcr-...). The full typed surface: data\_sources<br/>(all ten kinds), destinations (all eight kinds), data\_flows with optional KQL transforms,<br/>and stream\_declarations keyed by stream name for custom text or JSON streams. Reference an<br/>in-module endpoint by map key (data\_collection\_endpoint) or an external one by id<br/>(data\_collection\_endpoint\_id). CUSTOM TABLE PREREQUISITE: a flow whose output stream is<br/>Custom-<Table>\_CL needs that custom table to already exist in the destination workspace or<br/>ARM refuses the rule (InvalidPayload, table not available). The Libre DevOps<br/>log-analytics-workspace module creates custom tables natively (custom\_tables, via<br/>azurerm\_log\_analytics\_workspace\_table\_custom\_log); reference its custom\_table\_ids so the<br/>table lands before the rule. ARM takes one event hub under data\_import, so<br/>event\_hub\_data\_sources holds exactly one entry. identity: leave it unset for a<br/>system-assigned managed identity; { type = "None" } gives the rule no identity; UserAssigned<br/>or "SystemAssigned, UserAssigned" take identity\_ids. timeouts works as it does on<br/>data\_collection\_endpoints.<br/><br/>TRANSFORMATIONS: transform\_kql on a data flow is a single KQL query, as in the azurerm module.<br/>transformations holds multi-stage transformations (an Azure Monitor preview), keyed by name:<br/>a header\_processor and an ordered list of processors, each with its settings as JSON<br/>(configuration\_json = jsonencode({ ... })) exactly as Azure Monitor documents them. Name one in<br/>transform on a data source to run it on the agent, or in transform on a data flow to run it at<br/>ingestion. A flow takes transform or transform\_kql, not both. A rule with transformations uses<br/>data\_collection\_rule\_transformations\_api\_version and is not checked against azapi's embedded<br/>schema, which does not know that version. | <pre>map(object({<br/>    kind        = optional(string)<br/>    description = optional(string)<br/><br/>    data_collection_endpoint    = optional(string)<br/>    data_collection_endpoint_id = optional(string)<br/><br/>    # Identity. Unset means SystemAssigned; type "None" means no identity.<br/>    identity = optional(object({<br/>      type         = string<br/>      identity_ids = optional(list(string))<br/>    }))<br/><br/>    stream_declarations = optional(map(object({<br/>      columns = list(object({<br/>        name = string<br/>        type = string<br/>      }))<br/>    })), {})<br/><br/>    data_sources = optional(object({<br/>      data_import = optional(object({<br/>        event_hub_data_sources = list(object({<br/>          name           = string<br/>          stream         = string<br/>          consumer_group = optional(string)<br/>        }))<br/>      }))<br/><br/>      extensions = optional(list(object({<br/>        name               = string<br/>        extension_name     = string<br/>        streams            = list(string)<br/>        extension_json     = optional(string)<br/>        input_data_sources = optional(list(string))<br/>      })), [])<br/><br/>      iis_logs = optional(list(object({<br/>        name            = string<br/>        streams         = list(string)<br/>        log_directories = optional(list(string))<br/>        transform       = optional(string)<br/>      })), [])<br/><br/>      log_files = optional(list(object({<br/>        name          = string<br/>        streams       = list(string)<br/>        file_patterns = list(string)<br/>        format        = optional(string, "text")<br/>        transform     = optional(string)<br/><br/>        settings = optional(object({<br/>          text = object({<br/>            record_start_timestamp_format = string<br/>          })<br/>        }))<br/>      })), [])<br/><br/>      performance_counters = optional(list(object({<br/>        name                          = string<br/>        streams                       = list(string)<br/>        counter_specifiers            = list(string)<br/>        sampling_frequency_in_seconds = optional(number, 60)<br/>        transform                     = optional(string)<br/>      })), [])<br/><br/>      platform_telemetries = optional(list(object({<br/>        name    = string<br/>        streams = list(string)<br/>      })), [])<br/><br/>      prometheus_forwarders = optional(list(object({<br/>        name    = string<br/>        streams = list(string)<br/><br/>        label_include_filters = optional(list(object({<br/>          label = string<br/>          value = string<br/>        })), [])<br/>      })), [])<br/><br/>      syslogs = optional(list(object({<br/>        name           = string<br/>        streams        = list(string)<br/>        facility_names = list(string)<br/>        log_levels     = list(string)<br/>        transform      = optional(string)<br/>      })), [])<br/><br/>      windows_event_logs = optional(list(object({<br/>        name           = string<br/>        streams        = list(string)<br/>        x_path_queries = list(string)<br/>        transform      = optional(string)<br/>      })), [])<br/><br/>      windows_firewall_logs = optional(list(object({<br/>        name      = string<br/>        streams   = list(string)<br/>        transform = optional(string)<br/>      })), [])<br/>    }))<br/><br/>    destinations = object({<br/>      azure_monitor_metrics = optional(object({<br/>        name = string<br/>      }))<br/><br/>      event_hub = optional(object({<br/>        name         = string<br/>        event_hub_id = string<br/>      }))<br/><br/>      event_hub_direct = optional(object({<br/>        name         = string<br/>        event_hub_id = string<br/>      }))<br/><br/>      log_analytics = optional(list(object({<br/>        name                  = string<br/>        workspace_resource_id = string<br/>      })), [])<br/><br/>      monitor_accounts = optional(list(object({<br/>        name               = string<br/>        monitor_account_id = string<br/>      })), [])<br/><br/>      storage_blobs = optional(list(object({<br/>        name               = string<br/>        storage_account_id = string<br/>        container_name     = string<br/>      })), [])<br/><br/>      storage_blobs_direct = optional(list(object({<br/>        name               = string<br/>        storage_account_id = string<br/>        container_name     = string<br/>      })), [])<br/><br/>      storage_tables_direct = optional(list(object({<br/>        name               = string<br/>        storage_account_id = string<br/>        table_name         = string<br/>      })), [])<br/>    })<br/><br/>    data_flows = list(object({<br/>      streams      = list(string)<br/>      destinations = list(string)<br/><br/>      built_in_transform = optional(string)<br/>      output_stream      = optional(string)<br/>      transform          = optional(string)<br/>      transform_kql      = optional(string)<br/>    }))<br/><br/>    # Multi-stage transformations (preview), keyed by the name that transform refers to.<br/>    transformations = optional(map(object({<br/>      header_processor = object({<br/>        processor          = string<br/>        configuration_json = optional(string)<br/>      })<br/><br/>      processors = optional(list(object({<br/>        processor          = string<br/>        configuration_json = string<br/>      })), [])<br/>    })), {})<br/><br/>    timeouts = optional(object({<br/>      create = optional(string)<br/>      read   = optional(string)<br/>      update = optional(string)<br/>      delete = optional(string)<br/>    }), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_location"></a> [location](#input\_location) | Azure region for the data collection resources. | `string` | n/a | yes |
 | <a name="input_resource_group_id"></a> [resource\_group\_id](#input\_resource\_group\_id) | Id of the resource group to deploy into, used as the parent id of the endpoints and rules (pass the rg module's ids output). | `string` | n/a | yes |
-| <a name="input_schema_validation_enabled"></a> [schema\_validation\_enabled](#input\_schema\_validation\_enabled) | Validate every request body against the schema embedded in the azapi provider at plan. On by default: azapi's schema knows the default api-versions of all three types. Set it to false to use an api-version newer than the installed azapi knows, which azapi otherwise refuses at plan. | `bool` | `true` | no |
+| <a name="input_schema_validation_enabled"></a> [schema\_validation\_enabled](#input\_schema\_validation\_enabled) | Validate every request body against the schema embedded in the azapi provider at plan. On by default: azapi's schema knows the default api-versions of all three types. Set it to false to use an api-version newer than the installed azapi knows, which azapi otherwise refuses at plan. A rule with transformations is never checked: azapi does not know its api-version. | `bool` | `true` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags applied to the endpoints and rules (associations are extension resources and carry no tags). | `map(string)` | `{}` | no |
 
 ## Outputs

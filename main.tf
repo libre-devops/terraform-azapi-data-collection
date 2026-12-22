@@ -4,10 +4,15 @@
 #
 # The azapi sister of terraform-azurerm-data-collection, with the same inputs and outputs, except
 # that an endpoint takes no identity (ARM accepts none on Microsoft.Insights/dataCollectionEndpoints)
-# and a rule is system-assigned unless its identity says otherwise.
+# and a rule also takes multi-stage transformations, which azurerm has no arguments for.
 #
 # Every body is written with null for anything the caller left unset or empty, and
 # ignore_null_property keeps those keys out of the request.
+#
+# azapi drops a planned change when the new body has no value that differs from Azure's, so an input
+# that goes from set to unset (a transform_kql filter taken off a flow, say) plans as "No changes"
+# and stays in Azure. configSha256 in response_export_values prevents that: it is a hash of the
+# inputs, returned as it is in output, and azapi always sends the body when it changes.
 # -------------------------------------------------------------------------------------------------
 
 locals {
@@ -18,6 +23,35 @@ locals {
     for k, r in var.data_collection_rules : k => (
       r.identity == null ? { type = "SystemAssigned", identity_ids = tolist(null) } : r.identity
     )
+  }
+
+  # Multi-stage transformations need a newer api-version than the rest of the rule surface, one that
+  # azapi's embedded schema does not have. Only the rules that use them move to it.
+  rules_with_transformations = [for k, r in var.data_collection_rules : k if length(r.transformations) > 0]
+
+  # { transformations = [...] } for those rules and {} for the others. The key is left out rather than
+  # sent as null because azapi's schema check refuses a key it does not know, null or not. transform
+  # on a source or a flow is added in the same way.
+  rule_transformations = {
+    for k, r in var.data_collection_rules : k => {
+      for key, value in {
+        transformations = [
+          for name, t in r.transformations : {
+            name = name
+            headerProcessor = {
+              processor     = t.header_processor.processor
+              configuration = jsondecode(coalesce(t.header_processor.configuration_json, "{}"))
+            }
+            processors = [
+              for p in t.processors : {
+                processor     = p.processor
+                configuration = jsondecode(p.configuration_json)
+              }
+            ]
+          }
+        ]
+      } : key => value if length(value) > 0
+    }
   }
 }
 
@@ -48,19 +82,20 @@ resource "azapi_resource" "data_collection_endpoint" {
   ignore_null_property      = true
   schema_validation_enabled = var.schema_validation_enabled
 
-  response_export_values = [
-    "properties.immutableId",
-    "properties.configurationAccess.endpoint",
-    "properties.logsIngestion.endpoint",
-    "properties.metricsIngestion.endpoint",
-  ]
+  response_export_values = {
+    immutableId         = "properties.immutableId"
+    configurationAccess = "properties.configurationAccess.endpoint"
+    logsIngestion       = "properties.logsIngestion.endpoint"
+    metricsIngestion    = "properties.metricsIngestion.endpoint"
+    configSha256        = "'${sha256(jsonencode(each.value))}'"
+  }
 
-  # azurerm's timeouts for the same resource.
+  # The defaults are azurerm's timeouts for the same resource.
   timeouts {
-    create = "30m"
-    read   = "5m"
-    update = "30m"
-    delete = "30m"
+    create = coalesce(each.value.timeouts.create, "30m")
+    read   = coalesce(each.value.timeouts.read, "5m")
+    update = coalesce(each.value.timeouts.update, "30m")
+    delete = coalesce(each.value.timeouts.delete, "30m")
   }
 }
 
@@ -74,7 +109,9 @@ resource "azapi_resource" "data_collection_endpoint" {
 resource "azapi_resource" "data_collection_rule" {
   for_each = var.data_collection_rules
 
-  type      = "Microsoft.Insights/dataCollectionRules@${var.data_collection_rule_api_version}"
+  type = format("Microsoft.Insights/dataCollectionRules@%s",
+    contains(local.rules_with_transformations, each.key) ? var.data_collection_rule_transformations_api_version : var.data_collection_rule_api_version
+  )
   name      = each.key
   parent_id = var.resource_group_id
   location  = var.location
@@ -88,7 +125,7 @@ resource "azapi_resource" "data_collection_rule" {
   body = {
     kind = each.value.kind
 
-    properties = {
+    properties = merge(local.rule_transformations[each.key], {
       description = each.value.description
 
       # In-module endpoints are referenced by map key, external ones by id, never both (validated).
@@ -124,15 +161,15 @@ resource "azapi_resource" "data_collection_rule" {
         ]
 
         iisLogs = length(each.value.data_sources.iis_logs) == 0 ? null : [
-          for l in each.value.data_sources.iis_logs : {
+          for l in each.value.data_sources.iis_logs : merge({
             name           = l.name
             streams        = l.streams
             logDirectories = l.log_directories == null ? null : (length(l.log_directories) == 0 ? null : l.log_directories)
-          }
+          }, { for k, v in { transform = l.transform } : k => v if v != null })
         ]
 
         logFiles = length(each.value.data_sources.log_files) == 0 ? null : [
-          for l in each.value.data_sources.log_files : {
+          for l in each.value.data_sources.log_files : merge({
             name         = l.name
             streams      = l.streams
             filePatterns = l.file_patterns
@@ -142,16 +179,16 @@ resource "azapi_resource" "data_collection_rule" {
                 recordStartTimestampFormat = l.settings.text.record_start_timestamp_format
               }
             }
-          }
+          }, { for k, v in { transform = l.transform } : k => v if v != null })
         ]
 
         performanceCounters = length(each.value.data_sources.performance_counters) == 0 ? null : [
-          for p in each.value.data_sources.performance_counters : {
+          for p in each.value.data_sources.performance_counters : merge({
             name                       = p.name
             streams                    = p.streams
             counterSpecifiers          = p.counter_specifiers
             samplingFrequencyInSeconds = p.sampling_frequency_in_seconds
-          }
+          }, { for k, v in { transform = p.transform } : k => v if v != null })
         ]
 
         platformTelemetry = length(each.value.data_sources.platform_telemetries) == 0 ? null : [
@@ -170,27 +207,27 @@ resource "azapi_resource" "data_collection_rule" {
         ]
 
         syslog = length(each.value.data_sources.syslogs) == 0 ? null : [
-          for s in each.value.data_sources.syslogs : {
+          for s in each.value.data_sources.syslogs : merge({
             name          = s.name
             streams       = s.streams
             facilityNames = s.facility_names
             logLevels     = s.log_levels
-          }
+          }, { for k, v in { transform = s.transform } : k => v if v != null })
         ]
 
         windowsEventLogs = length(each.value.data_sources.windows_event_logs) == 0 ? null : [
-          for w in each.value.data_sources.windows_event_logs : {
+          for w in each.value.data_sources.windows_event_logs : merge({
             name         = w.name
             streams      = w.streams
             xPathQueries = w.x_path_queries
-          }
+          }, { for k, v in { transform = w.transform } : k => v if v != null })
         ]
 
         windowsFirewallLogs = length(each.value.data_sources.windows_firewall_logs) == 0 ? null : [
-          for w in each.value.data_sources.windows_firewall_logs : {
+          for w in each.value.data_sources.windows_firewall_logs : merge({
             name    = w.name
             streams = w.streams
-          }
+          }, { for k, v in { transform = w.transform } : k => v if v != null })
         ]
       }
 
@@ -249,28 +286,31 @@ resource "azapi_resource" "data_collection_rule" {
       }
 
       dataFlows = [
-        for f in each.value.data_flows : {
+        for f in each.value.data_flows : merge({
           streams          = f.streams
           destinations     = f.destinations
           builtInTransform = f.built_in_transform
           outputStream     = f.output_stream
           transformKql     = f.transform_kql
-        }
+        }, { for k, v in { transform = f.transform } : k => v if v != null })
       ]
-    }
+    })
   }
 
   ignore_null_property      = true
-  schema_validation_enabled = var.schema_validation_enabled
+  schema_validation_enabled = var.schema_validation_enabled && !contains(local.rules_with_transformations, each.key)
 
-  response_export_values = ["properties.immutableId"]
+  response_export_values = {
+    immutableId  = "properties.immutableId"
+    configSha256 = "'${sha256(jsonencode(each.value))}'"
+  }
 
-  # azurerm's timeouts for the same resource.
+  # The defaults are azurerm's timeouts for the same resource.
   timeouts {
-    create = "30m"
-    read   = "5m"
-    update = "30m"
-    delete = "30m"
+    create = coalesce(each.value.timeouts.create, "30m")
+    read   = coalesce(each.value.timeouts.read, "5m")
+    update = coalesce(each.value.timeouts.update, "30m")
+    delete = coalesce(each.value.timeouts.delete, "30m")
   }
 }
 
@@ -307,13 +347,15 @@ resource "azapi_resource" "data_collection_rule_association" {
   schema_validation_enabled = var.schema_validation_enabled
 
   # The association's response holds nothing beyond the id azapi already reports.
-  response_export_values = []
+  response_export_values = {
+    configSha256 = "'${sha256(jsonencode(each.value))}'"
+  }
 
-  # azurerm's timeouts for the same resource.
+  # The defaults are azurerm's timeouts for the same resource.
   timeouts {
-    create = "30m"
-    read   = "5m"
-    update = "30m"
-    delete = "30m"
+    create = coalesce(each.value.timeouts.create, "30m")
+    read   = coalesce(each.value.timeouts.read, "5m")
+    update = coalesce(each.value.timeouts.update, "30m")
+    delete = coalesce(each.value.timeouts.delete, "30m")
   }
 }

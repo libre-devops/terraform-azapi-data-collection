@@ -16,9 +16,10 @@
 
 Exercises the live-appliable surface: an endpoint plus Linux and Windows rules (syslog, performance
 counters, windows event logs, an ingestion-time transform, Log Analytics and platform metrics
-destinations, each rule with its default system-assigned identity) and both association
+destinations, each rule with its default system-assigned identity), a rule with a multi-stage
+transformation (filtered on the agent, then by KQL at ingestion), and both association
 kinds against a real VM (rule association plus the Azure-mandated configurationAccessEndpoint). It
-follows the azurerm module's complete example. Sources and destinations needing
+starts from the azurerm module's complete example. Sources and destinations needing
 extra estate (event hubs, monitor accounts, storage, custom streams) live in the mocked tests. The
 environment comes from the Terraform workspace (`terraform.workspace`), not a variable. Run it with
 `just e2e complete`, which applies the stack then always destroys it. The VM and the Log Analytics
@@ -39,6 +40,7 @@ locals {
   dce_name  = "dce-${var.short}-${var.loc}-${terraform.workspace}-002"
   dcr_linux = "dcr-${var.short}-${var.loc}-${terraform.workspace}-002"
   dcr_win   = "dcr-${var.short}-${var.loc}-${terraform.workspace}-003"
+  dcr_multi = "dcr-${var.short}-${var.loc}-${terraform.workspace}-004"
 }
 
 module "tags" {
@@ -218,6 +220,68 @@ module "data_collection" {
           destinations = ["law-central"]
         },
       ]
+    }
+
+    # A multi-stage transformation (preview): the agent sends only auth messages and anything at
+    # warning or worse, and KQL drops cron noise at ingestion. Not associated with the VM, which
+    # already sends its syslog through the baseline rule.
+    (local.dcr_multi) = {
+      kind        = "Linux"
+      description = "Syslog filtered on the agent and again at ingestion."
+
+      data_sources = {
+        syslogs = [{
+          name           = "syslog-filtered"
+          streams        = ["Microsoft-Syslog"]
+          facility_names = ["*"]
+          log_levels     = ["*"]
+          transform      = "keep_auth_and_warnings"
+        }]
+      }
+
+      destinations = {
+        log_analytics = [{
+          name                  = "law-central"
+          workspace_resource_id = module.log_analytics.workspace_ids[local.law_name]
+        }]
+      }
+
+      data_flows = [
+        {
+          streams      = ["Microsoft-Syslog"]
+          destinations = ["law-central"]
+          transform    = "drop_cron"
+        },
+      ]
+
+      transformations = {
+        "keep_auth_and_warnings" = {
+          header_processor = { processor = "header.Syslog" }
+
+          processors = [{
+            processor = "filter.Basic"
+            # Azure takes the value as a string, even for a numeric column.
+            configuration_json = jsonencode({
+              any = [
+                { all = [{ columnName = "Facility", operator = "==", value = "auth" }] },
+                { all = [{ columnName = "SeverityNumber", operator = "<=", value = "4" }] },
+              ]
+            })
+          }]
+        }
+
+        "drop_cron" = {
+          header_processor = {
+            processor          = "header.StandardStream"
+            configuration_json = jsonencode({ streamId = "Microsoft-Syslog" })
+          }
+
+          processors = [{
+            processor          = "transform.KQL"
+            configuration_json = jsonencode({ expression = "source | where ProcessName != 'CRON'" })
+          }]
+        }
+      }
     }
   }
 

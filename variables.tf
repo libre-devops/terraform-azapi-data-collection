@@ -23,12 +23,22 @@ variable "data_collection_endpoints" {
     Set secured_by_perimeter = true to select SecuredByPerimeter for this endpoint.
     It takes precedence over public_network_access_enabled. Manage the perimeter association
     separately. The default is false.
+
+    timeouts takes create, read, update and delete; a key left unset uses azurerm's value for the
+    same resource (30m to create, update and delete, 5m to read).
   EOT
   type = map(object({
     kind                          = optional(string)
     description                   = optional(string)
     public_network_access_enabled = optional(bool, true)
     secured_by_perimeter          = optional(bool, false)
+
+    timeouts = optional(object({
+      create = optional(string)
+      read   = optional(string)
+      update = optional(string)
+      delete = optional(string)
+    }), {})
   }))
   default = {}
 
@@ -69,6 +79,7 @@ variable "data_collection_rule_associations" {
     principle. Reference an in-module rule or endpoint by map key (rule / endpoint) or an
     external one by id (rule_id / endpoint_id); exactly one of the four per association. Azure
     requires an endpoint association to be named configurationAccessEndpoint, one per target.
+    timeouts works as it does on data_collection_endpoints.
   EOT
   type = map(object({
     target_resource_id = string
@@ -79,6 +90,13 @@ variable "data_collection_rule_associations" {
     endpoint_id = optional(string)
 
     description = optional(string)
+
+    timeouts = optional(object({
+      create = optional(string)
+      read   = optional(string)
+      update = optional(string)
+      delete = optional(string)
+    }), {})
   }))
   default = {}
 
@@ -115,6 +133,24 @@ variable "data_collection_rule_associations" {
   }
 }
 
+variable "data_collection_rule_transformations_api_version" {
+  description = "api-version for Microsoft.Insights/dataCollectionRules on a rule that has transformations. Defaults to 2025-05-11, the oldest version that takes them. Rules without transformations use data_collection_rule_api_version."
+  type        = string
+  default     = "2025-05-11"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$", var.data_collection_rule_transformations_api_version))
+    error_message = "data_collection_rule_transformations_api_version must be an Azure api-version such as 2025-05-11."
+  }
+
+  # Azure does not refuse transformations at an older version, it ignores them.
+  validation {
+    condition     = sort([var.data_collection_rule_transformations_api_version, "2025-05-11"])[0] == "2025-05-11"
+    error_message = "data_collection_rule_transformations_api_version must be 2025-05-11 or later: older versions ignore transformations."
+  }
+}
+
 variable "data_collection_rules" {
   description = <<-EOT
     Map of data collection rules keyed by name (dcr-...). The full typed surface: data_sources
@@ -129,7 +165,17 @@ variable "data_collection_rules" {
     table lands before the rule. ARM takes one event hub under data_import, so
     event_hub_data_sources holds exactly one entry. identity: leave it unset for a
     system-assigned managed identity; { type = "None" } gives the rule no identity; UserAssigned
-    or "SystemAssigned, UserAssigned" take identity_ids.
+    or "SystemAssigned, UserAssigned" take identity_ids. timeouts works as it does on
+    data_collection_endpoints.
+
+    TRANSFORMATIONS: transform_kql on a data flow is a single KQL query, as in the azurerm module.
+    transformations holds multi-stage transformations (an Azure Monitor preview), keyed by name:
+    a header_processor and an ordered list of processors, each with its settings as JSON
+    (configuration_json = jsonencode({ ... })) exactly as Azure Monitor documents them. Name one in
+    transform on a data source to run it on the agent, or in transform on a data flow to run it at
+    ingestion. A flow takes transform or transform_kql, not both. A rule with transformations uses
+    data_collection_rule_transformations_api_version and is not checked against azapi's embedded
+    schema, which does not know that version.
   EOT
   type = map(object({
     kind        = optional(string)
@@ -172,6 +218,7 @@ variable "data_collection_rules" {
         name            = string
         streams         = list(string)
         log_directories = optional(list(string))
+        transform       = optional(string)
       })), [])
 
       log_files = optional(list(object({
@@ -179,6 +226,7 @@ variable "data_collection_rules" {
         streams       = list(string)
         file_patterns = list(string)
         format        = optional(string, "text")
+        transform     = optional(string)
 
         settings = optional(object({
           text = object({
@@ -192,6 +240,7 @@ variable "data_collection_rules" {
         streams                       = list(string)
         counter_specifiers            = list(string)
         sampling_frequency_in_seconds = optional(number, 60)
+        transform                     = optional(string)
       })), [])
 
       platform_telemetries = optional(list(object({
@@ -214,17 +263,20 @@ variable "data_collection_rules" {
         streams        = list(string)
         facility_names = list(string)
         log_levels     = list(string)
+        transform      = optional(string)
       })), [])
 
       windows_event_logs = optional(list(object({
         name           = string
         streams        = list(string)
         x_path_queries = list(string)
+        transform      = optional(string)
       })), [])
 
       windows_firewall_logs = optional(list(object({
-        name    = string
-        streams = list(string)
+        name      = string
+        streams   = list(string)
+        transform = optional(string)
       })), [])
     }))
 
@@ -278,8 +330,29 @@ variable "data_collection_rules" {
 
       built_in_transform = optional(string)
       output_stream      = optional(string)
+      transform          = optional(string)
       transform_kql      = optional(string)
     }))
+
+    # Multi-stage transformations (preview), keyed by the name that transform refers to.
+    transformations = optional(map(object({
+      header_processor = object({
+        processor          = string
+        configuration_json = optional(string)
+      })
+
+      processors = optional(list(object({
+        processor          = string
+        configuration_json = string
+      })), [])
+    })), {})
+
+    timeouts = optional(object({
+      create = optional(string)
+      read   = optional(string)
+      update = optional(string)
+      delete = optional(string)
+    }), {})
   }))
   default = {}
 
@@ -382,6 +455,85 @@ variable "data_collection_rules" {
     ])
     error_message = "data_import.event_hub_data_sources must hold exactly one entry: ARM takes one event hub data source per rule (dataImports.eventHub)."
   }
+
+  # azapi's embedded schema does not know the transformations api-version, so the documented rules
+  # for multi-stage transformations are checked here.
+  validation {
+    condition = alltrue(flatten([
+      for r in values(var.data_collection_rules) : [
+        for t in values(r.transformations) : concat(
+          [can(regex("^header\\.[A-Za-z0-9]+$", t.header_processor.processor))],
+          [for p in t.processors : can(regex("^[a-z]+\\.[A-Za-z0-9]+$", p.processor)) && !startswith(p.processor, "header.")],
+        )
+      ]
+    ]))
+    error_message = "A transformation starts with one header processor (header_processor.processor = \"header.<Name>\"); every entry in processors is another family, written family.Name, such as filter.Basic. Names are case-sensitive."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for r in values(var.data_collection_rules) : [
+        for t in values(r.transformations) : [
+          for c in concat([t.header_processor.configuration_json], t.processors[*].configuration_json) :
+          c == null || can(keys(jsondecode(c)))
+        ]
+      ]
+    ]))
+    error_message = "configuration_json must be a JSON object: write it as jsonencode({ ... })."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for r in values(var.data_collection_rules) : [
+        for name in concat(
+          r.data_flows[*].transform,
+          flatten([
+            for source in ["iis_logs", "log_files", "performance_counters", "syslogs", "windows_event_logs", "windows_firewall_logs"] :
+            [for s in(r.data_sources == null ? [] : r.data_sources[source]) : s.transform]
+          ]),
+        ) : name == null || contains(keys(r.transformations), coalesce(name, "-"))
+      ]
+    ]))
+    error_message = "transform must name a key of the same rule's transformations."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for r in values(var.data_collection_rules) : [
+        for f in r.data_flows : f.transform == null || (f.transform_kql == null && length(f.streams) == 1)
+      ]
+    ]))
+    error_message = "A data flow with transform takes exactly one stream and no transform_kql. To run KQL in a multi-stage transformation, add a transform.KQL processor."
+  }
+
+  # On the agent: a header for the source's own data, and no processor that only runs at ingestion.
+  validation {
+    condition = alltrue(flatten([
+      for r in values(var.data_collection_rules) : [
+        for source in ["iis_logs", "log_files", "performance_counters", "syslogs", "windows_event_logs", "windows_firewall_logs"] : [
+          for s in(r.data_sources == null ? [] : r.data_sources[source]) : try(
+            !contains(["header.StandardStream", "header.CustomStream"], r.transformations[s.transform].header_processor.processor) &&
+            alltrue([for p in r.transformations[s.transform].processors : !contains(["transform.KQL", "scan.SensitiveInfo"], p.processor)]),
+            true
+          )
+        ]
+      ]
+    ]))
+    error_message = "A transformation on a data source runs on the agent: start it with the header for that source (such as header.Syslog) and leave out transform.KQL and scan.SensitiveInfo, which only run at ingestion. Put those in a transformation on the data flow."
+  }
+
+  # At ingestion: header.StandardStream or header.CustomStream, naming the stream the flow reads.
+  validation {
+    condition = alltrue(flatten([
+      for r in values(var.data_collection_rules) : [
+        for f in r.data_flows : f.transform == null || !contains(keys(r.transformations), coalesce(f.transform, "-")) ? true : (
+          contains(["header.StandardStream", "header.CustomStream"], r.transformations[f.transform].header_processor.processor) &&
+          contains(f.streams, try(jsondecode(r.transformations[f.transform].header_processor.configuration_json).streamId, "-"))
+        )
+      ]
+    ]))
+    error_message = "A transformation on a data flow runs at ingestion: start it with header.StandardStream or header.CustomStream, with the flow's own stream as streamId, as in configuration_json = jsonencode({ streamId = \"Microsoft-Syslog\" })."
+  }
 }
 
 variable "location" {
@@ -400,7 +552,7 @@ variable "resource_group_id" {
 }
 
 variable "schema_validation_enabled" {
-  description = "Validate every request body against the schema embedded in the azapi provider at plan. On by default: azapi's schema knows the default api-versions of all three types. Set it to false to use an api-version newer than the installed azapi knows, which azapi otherwise refuses at plan."
+  description = "Validate every request body against the schema embedded in the azapi provider at plan. On by default: azapi's schema knows the default api-versions of all three types. Set it to false to use an api-version newer than the installed azapi knows, which azapi otherwise refuses at plan. A rule with transformations is never checked: azapi does not know its api-version."
   type        = bool
   default     = true
   nullable    = false

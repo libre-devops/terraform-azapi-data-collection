@@ -7,6 +7,7 @@ locals {
   dce_name  = "dce-${var.short}-${var.loc}-${terraform.workspace}-002"
   dcr_linux = "dcr-${var.short}-${var.loc}-${terraform.workspace}-002"
   dcr_win   = "dcr-${var.short}-${var.loc}-${terraform.workspace}-003"
+  dcr_multi = "dcr-${var.short}-${var.loc}-${terraform.workspace}-004"
 }
 
 module "tags" {
@@ -186,6 +187,68 @@ module "data_collection" {
           destinations = ["law-central"]
         },
       ]
+    }
+
+    # A multi-stage transformation (preview): the agent sends only auth messages and anything at
+    # warning or worse, and KQL drops cron noise at ingestion. Not associated with the VM, which
+    # already sends its syslog through the baseline rule.
+    (local.dcr_multi) = {
+      kind        = "Linux"
+      description = "Syslog filtered on the agent and again at ingestion."
+
+      data_sources = {
+        syslogs = [{
+          name           = "syslog-filtered"
+          streams        = ["Microsoft-Syslog"]
+          facility_names = ["*"]
+          log_levels     = ["*"]
+          transform      = "keep_auth_and_warnings"
+        }]
+      }
+
+      destinations = {
+        log_analytics = [{
+          name                  = "law-central"
+          workspace_resource_id = module.log_analytics.workspace_ids[local.law_name]
+        }]
+      }
+
+      data_flows = [
+        {
+          streams      = ["Microsoft-Syslog"]
+          destinations = ["law-central"]
+          transform    = "drop_cron"
+        },
+      ]
+
+      transformations = {
+        "keep_auth_and_warnings" = {
+          header_processor = { processor = "header.Syslog" }
+
+          processors = [{
+            processor = "filter.Basic"
+            # Azure takes the value as a string, even for a numeric column.
+            configuration_json = jsonencode({
+              any = [
+                { all = [{ columnName = "Facility", operator = "==", value = "auth" }] },
+                { all = [{ columnName = "SeverityNumber", operator = "<=", value = "4" }] },
+              ]
+            })
+          }]
+        }
+
+        "drop_cron" = {
+          header_processor = {
+            processor          = "header.StandardStream"
+            configuration_json = jsonencode({ streamId = "Microsoft-Syslog" })
+          }
+
+          processors = [{
+            processor          = "transform.KQL"
+            configuration_json = jsonencode({ expression = "source | where ProcessName != 'CRON'" })
+          }]
+        }
+      }
     }
   }
 

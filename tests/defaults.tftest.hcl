@@ -16,12 +16,10 @@ override_resource {
   values = {
     id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-dcr-01/providers/Microsoft.Insights/dataCollectionEndpoints/dce-ldo-uks-tst-001"
     output = {
-      properties = {
-        immutableId         = "dce-00000000000000000000000000000001"
-        configurationAccess = { endpoint = "https://dce-ldo-uks-tst-001-abcd.uksouth-1.handler.control.monitor.azure.com" }
-        logsIngestion       = { endpoint = "https://dce-ldo-uks-tst-001-abcd.uksouth-1.ingest.monitor.azure.com" }
-        metricsIngestion    = { endpoint = "https://dce-ldo-uks-tst-001-abcd.uksouth-1.metrics.ingest.monitor.azure.com" }
-      }
+      immutableId         = "dce-00000000000000000000000000000001"
+      configurationAccess = "https://dce-ldo-uks-tst-001-abcd.uksouth-1.handler.control.monitor.azure.com"
+      logsIngestion       = "https://dce-ldo-uks-tst-001-abcd.uksouth-1.ingest.monitor.azure.com"
+      metricsIngestion    = "https://dce-ldo-uks-tst-001-abcd.uksouth-1.metrics.ingest.monitor.azure.com"
     }
   }
 }
@@ -30,7 +28,7 @@ override_resource {
   target = azapi_resource.data_collection_rule
   values = {
     id     = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-tst-dcr-01/providers/Microsoft.Insights/dataCollectionRules/dcr-ldo-uks-tst-001"
-    output = { properties = { immutableId = "dcr-00000000000000000000000000000001" } }
+    output = { immutableId = "dcr-00000000000000000000000000000001" }
   }
 }
 

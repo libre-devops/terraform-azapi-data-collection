@@ -12,10 +12,10 @@ output "data_collection_endpoints" {
   description = "Map of endpoint name to its useful attributes: id, immutable id, and the configuration access, logs ingestion, and metrics ingestion endpoints."
   value = { for k, v in azapi_resource.data_collection_endpoint : k => {
     id                            = v.id
-    immutable_id                  = try(v.output.properties.immutableId, null)
-    configuration_access_endpoint = try(v.output.properties.configurationAccess.endpoint, null)
-    logs_ingestion_endpoint       = try(v.output.properties.logsIngestion.endpoint, null)
-    metrics_ingestion_endpoint    = try(v.output.properties.metricsIngestion.endpoint, null)
+    immutable_id                  = try(v.output.immutableId, null)
+    configuration_access_endpoint = try(v.output.configurationAccess, null)
+    logs_ingestion_endpoint       = try(v.output.logsIngestion, null)
+    metrics_ingestion_endpoint    = try(v.output.metricsIngestion, null)
   } }
 }
 
@@ -44,5 +44,5 @@ output "data_collection_rule_ids_zipmap" {
 
 output "data_collection_rule_immutable_ids" {
   description = "Map of rule name to its immutable id (the DCR-... identifier agents and ingestion APIs use)."
-  value       = { for k, v in azapi_resource.data_collection_rule : k => try(v.output.properties.immutableId, null) }
+  value       = { for k, v in azapi_resource.data_collection_rule : k => try(v.output.immutableId, null) }
 }
