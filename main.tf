@@ -25,12 +25,12 @@ locals {
     )
   }
 
-  # Multi-stage transformations need a newer api-version than the rest of the rule surface, one that
-  # azapi's embedded schema does not have. Only the rules that use them move to it.
-  rules_with_transformations = [for k, r in var.data_collection_rules : k if length(r.transformations) > 0]
+  # azapi's embedded schema has data collection rules up to 2024-03-11 and refuses any version it does
+  # not know, so rules are checked against it only up to there.
+  rule_schema_validation_enabled = var.schema_validation_enabled && sort([var.data_collection_rule_api_version, "2024-03-11"])[1] == "2024-03-11"
 
-  # { transformations = [...] } for those rules and {} for the others. The key is left out rather than
-  # sent as null because azapi's schema check refuses a key it does not know, null or not. transform
+  # { transformations = [...] }, or {} for a rule without any. The key is left out rather than sent as
+  # null because azapi's schema check refuses a key it does not know, null or not. transform
   # on a source or a flow is added in the same way.
   rule_transformations = {
     for k, r in var.data_collection_rules : k => {
@@ -109,9 +109,10 @@ resource "azapi_resource" "data_collection_endpoint" {
 resource "azapi_resource" "data_collection_rule" {
   for_each = var.data_collection_rules
 
-  type = format("Microsoft.Insights/dataCollectionRules@%s",
-    contains(local.rules_with_transformations, each.key) ? var.data_collection_rule_transformations_api_version : var.data_collection_rule_api_version
-  )
+  # One version for every rule, with or without transformations. Azure keeps a rule's transformations
+  # when a version older than 2025-05-11 writes it, so removing them only works from a version that
+  # knows them.
+  type      = "Microsoft.Insights/dataCollectionRules@${var.data_collection_rule_api_version}"
   name      = each.key
   parent_id = var.resource_group_id
   location  = var.location
@@ -298,7 +299,7 @@ resource "azapi_resource" "data_collection_rule" {
   }
 
   ignore_null_property      = true
-  schema_validation_enabled = var.schema_validation_enabled && !contains(local.rules_with_transformations, each.key)
+  schema_validation_enabled = local.rule_schema_validation_enabled
 
   response_export_values = {
     immutableId  = "properties.immutableId"

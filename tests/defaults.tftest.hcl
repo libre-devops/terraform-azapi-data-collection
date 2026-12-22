@@ -37,6 +37,9 @@ variables {
   location          = "uksouth"
   tags              = { Environment = "tst" }
 
+  # The newest rule version azapi's schema has, so that every rule body here is checked against it.
+  data_collection_rule_api_version = "2024-03-11"
+
   data_collection_endpoints = {
     "dce-ldo-uks-tst-001" = {}
   }
@@ -203,7 +206,7 @@ run "renders_the_full_surface" {
   }
 }
 
-# Every input of the full surface lands at the ARM property the 2023-03-11 spec names, with
+# Every input of the full surface lands at the ARM property the REST spec names, with
 # azurerm's shape changes: one event hub under dataImports, label filters as a map, the single
 # event hub destination as an array, storage_blobs as storageAccounts.
 run "maps_the_full_surface_to_the_arm_body" {
@@ -213,7 +216,7 @@ run "maps_the_full_surface_to_the_arm_body" {
 
   assert {
     condition = (
-      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].type == "Microsoft.Insights/dataCollectionRules@2023-03-11" &&
+      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].type == "Microsoft.Insights/dataCollectionRules@2024-03-11" &&
       azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].name == "dcr-ldo-uks-tst-001" &&
       azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].parent_id == var.resource_group_id &&
       azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].location == "uksouth" &&

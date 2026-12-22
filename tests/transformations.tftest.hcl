@@ -1,5 +1,5 @@
-# Multi-stage transformations: the body they produce, the api-version and schema check of the rules
-# that use them, and the mistakes caught at plan. azapi is mocked; its config validation still runs.
+# Multi-stage transformations: the body they produce, the api-version rules use, and the mistakes
+# caught at plan. azapi is mocked; its config validation still runs.
 
 mock_provider "azapi" {}
 
@@ -83,25 +83,22 @@ run "sends_the_transformations_and_what_uses_them" {
   }
 }
 
-run "only_rules_with_transformations_change_api_version" {
+# Azure keeps a rule's transformations when an older version writes it, so a rule that has lost its
+# transformations has to be written by the same version as one that has them.
+run "every_rule_is_written_by_a_version_that_knows_transformations" {
   command = plan
 
   assert {
-    condition = (
-      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].type == "Microsoft.Insights/dataCollectionRules@2025-05-11" &&
-      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].schema_validation_enabled == false
-    )
-    error_message = "A rule with transformations should use 2025-05-11 with azapi's schema check off."
+    condition     = alltrue([for r in azapi_resource.data_collection_rule : r.type == "Microsoft.Insights/dataCollectionRules@2025-05-11"])
+    error_message = "Rules with and without transformations should use the same api-version, 2025-05-11."
   }
 
   assert {
     condition = (
-      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-002"].type == "Microsoft.Insights/dataCollectionRules@2023-03-11" &&
-      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-002"].schema_validation_enabled == true &&
       !can(azapi_resource.data_collection_rule["dcr-ldo-uks-tst-002"].body.properties.transformations) &&
       !can(azapi_resource.data_collection_rule["dcr-ldo-uks-tst-002"].body.properties.dataFlows[0].transform)
     )
-    error_message = "A rule without transformations should keep 2023-03-11, the schema check and a body with neither key."
+    error_message = "A rule without transformations should send neither key."
   }
 }
 
@@ -185,28 +182,15 @@ run "the_input_hash_follows_the_inputs" {
   }
 }
 
-run "takes_a_newer_transformations_api_version" {
-  command = plan
-
-  variables {
-    data_collection_rule_transformations_api_version = "2099-01-01"
-  }
-
-  assert {
-    condition     = azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].type == "Microsoft.Insights/dataCollectionRules@2099-01-01"
-    error_message = "The transformations api-version input should set the rule's type."
-  }
-}
-
 # Azure ignores transformations at an older version instead of refusing them.
-run "rejects_an_api_version_without_transformations" {
+run "rejects_transformations_on_an_older_api_version" {
   command = plan
 
   variables {
-    data_collection_rule_transformations_api_version = "2024-03-11"
+    data_collection_rule_api_version = "2024-03-11"
   }
 
-  expect_failures = [var.data_collection_rule_transformations_api_version]
+  expect_failures = [var.data_collection_rules]
 }
 
 run "rejects_a_source_naming_an_unknown_transformation" {

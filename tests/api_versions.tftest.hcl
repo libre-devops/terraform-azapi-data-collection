@@ -28,25 +28,38 @@ variables {
   }
 }
 
-run "defaults_are_2023_03_11" {
+run "defaults" {
   command = plan
 
   assert {
     condition = (
       azapi_resource.data_collection_endpoint["dce-ldo-uks-tst-001"].type == "Microsoft.Insights/dataCollectionEndpoints@2023-03-11" &&
-      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].type == "Microsoft.Insights/dataCollectionRules@2023-03-11" &&
+      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].type == "Microsoft.Insights/dataCollectionRules@2025-05-11" &&
       azapi_resource.data_collection_rule_association["dcra-ldo-uks-tst-001"].type == "Microsoft.Insights/dataCollectionRuleAssociations@2023-03-11"
     )
-    error_message = "Every type should default to api-version 2023-03-11."
+    error_message = "Rules should default to 2025-05-11, endpoints and associations to 2023-03-11."
   }
 
   assert {
     condition = (
       azapi_resource.data_collection_endpoint["dce-ldo-uks-tst-001"].schema_validation_enabled == true &&
-      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].schema_validation_enabled == true &&
+      azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].schema_validation_enabled == false &&
       azapi_resource.data_collection_rule_association["dcra-ldo-uks-tst-001"].schema_validation_enabled == true
     )
-    error_message = "Schema validation should be on by default."
+    error_message = "Schema validation should be on by default, except for rules, whose default version azapi does not know."
+  }
+}
+
+run "rules_on_a_version_azapi_knows_are_checked" {
+  command = plan
+
+  variables {
+    data_collection_rule_api_version = "2024-03-11"
+  }
+
+  assert {
+    condition     = azapi_resource.data_collection_rule["dcr-ldo-uks-tst-001"].schema_validation_enabled == true
+    error_message = "A rule on 2024-03-11 or older should be checked against azapi's schema."
   }
 }
 

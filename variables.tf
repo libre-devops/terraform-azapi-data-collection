@@ -49,9 +49,9 @@ variable "data_collection_endpoints" {
 }
 
 variable "data_collection_rule_api_version" {
-  description = "api-version for Microsoft.Insights/dataCollectionRules. Defaults to 2023-03-11, the version azurerm 5 uses for the same resource. Bump it from the root module; a version newer than the installed azapi's embedded schema needs schema_validation_enabled = false or a newer azapi."
+  description = "api-version for Microsoft.Insights/dataCollectionRules. Defaults to 2025-05-11, the oldest version that takes transformations. Do not set an older one on rules that have had transformations: Azure keeps them on a write from an older version. Versions after 2024-03-11 are not in azapi's embedded schema, so rule bodies are checked at plan only on 2024-03-11 or older."
   type        = string
-  default     = "2023-03-11"
+  default     = "2025-05-11"
   nullable    = false
 
   validation {
@@ -133,24 +133,6 @@ variable "data_collection_rule_associations" {
   }
 }
 
-variable "data_collection_rule_transformations_api_version" {
-  description = "api-version for Microsoft.Insights/dataCollectionRules on a rule that has transformations. Defaults to 2025-05-11, the oldest version that takes them. Rules without transformations use data_collection_rule_api_version."
-  type        = string
-  default     = "2025-05-11"
-  nullable    = false
-
-  validation {
-    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$", var.data_collection_rule_transformations_api_version))
-    error_message = "data_collection_rule_transformations_api_version must be an Azure api-version such as 2025-05-11."
-  }
-
-  # Azure does not refuse transformations at an older version, it ignores them.
-  validation {
-    condition     = sort([var.data_collection_rule_transformations_api_version, "2025-05-11"])[0] == "2025-05-11"
-    error_message = "data_collection_rule_transformations_api_version must be 2025-05-11 or later: older versions ignore transformations."
-  }
-}
-
 variable "data_collection_rules" {
   description = <<-EOT
     Map of data collection rules keyed by name (dcr-...). The full typed surface: data_sources
@@ -173,9 +155,7 @@ variable "data_collection_rules" {
     a header_processor and an ordered list of processors, each with its settings as JSON
     (configuration_json = jsonencode({ ... })) exactly as Azure Monitor documents them. Name one in
     transform on a data source to run it on the agent, or in transform on a data flow to run it at
-    ingestion. A flow takes transform or transform_kql, not both. A rule with transformations uses
-    data_collection_rule_transformations_api_version and is not checked against azapi's embedded
-    schema, which does not know that version.
+    ingestion. A flow takes transform or transform_kql, not both.
   EOT
   type = map(object({
     kind        = optional(string)
@@ -456,8 +436,14 @@ variable "data_collection_rules" {
     error_message = "data_import.event_hub_data_sources must hold exactly one entry: ARM takes one event hub data source per rule (dataImports.eventHub)."
   }
 
-  # azapi's embedded schema does not know the transformations api-version, so the documented rules
-  # for multi-stage transformations are checked here.
+  # Azure does not refuse transformations at an older version, it ignores them.
+  validation {
+    condition     = alltrue([for r in values(var.data_collection_rules) : length(r.transformations) == 0]) || sort([var.data_collection_rule_api_version, "2025-05-11"])[0] == "2025-05-11"
+    error_message = "transformations need data_collection_rule_api_version 2025-05-11 or later: older versions ignore them."
+  }
+
+  # azapi's embedded schema does not know transformations, so the documented rules for them are
+  # checked here.
   validation {
     condition = alltrue(flatten([
       for r in values(var.data_collection_rules) : [
@@ -552,7 +538,7 @@ variable "resource_group_id" {
 }
 
 variable "schema_validation_enabled" {
-  description = "Validate every request body against the schema embedded in the azapi provider at plan. On by default: azapi's schema knows the default api-versions of all three types. Set it to false to use an api-version newer than the installed azapi knows, which azapi otherwise refuses at plan. A rule with transformations is never checked: azapi does not know its api-version."
+  description = "Validate request bodies against the schema embedded in the azapi provider at plan. It covers endpoints and associations, and rules when data_collection_rule_api_version is 2024-03-11 or older; azapi does not know newer rule versions. Set it to false to use an endpoint or association api-version newer than the installed azapi knows, which azapi otherwise refuses at plan."
   type        = bool
   default     = true
   nullable    = false

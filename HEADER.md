@@ -212,9 +212,6 @@ Azure is stricter than the reference in a few places:
 On the agent, transformations need a current Azure Monitor Agent. Aggregated data has its own shape,
 so send it to its own custom table, which must exist first.
 
-Removing `transform` or `transformations` moves the rule back to `data_collection_rule_api_version`
-and sends it without them.
-
 A workspace transformation rule takes effect once the workspace names it: set
 `data_collection_rule_id` in
 [terraform-azurerm-log-analytics-workspace](https://github.com/libre-devops/terraform-azurerm-log-analytics-workspace).
@@ -298,8 +295,8 @@ Where it is not one to one:
   to another. A new rule has a new immutable id, so this module never replaces a rule on its own; if
   ARM refuses the change, replace the rule on purpose with `terraform apply -replace`.
 - **Plan-time checks move.** azurerm's provider validated values such as source name lengths and the
-  Prometheus label at plan. Here azapi's schema validation checks property names and the enums the
-  spec closes; anything else is checked by ARM at apply.
+  Prometheus label at plan. Here ARM checks a rule at apply, or at plan with `enable_preflight` (see
+  [API versions and schema validation](#api-versions-and-schema-validation)).
 - **`resource_group_id` is validated** as a resource group id, since it is used as the parent id
   directly rather than parsed.
 
@@ -311,36 +308,39 @@ release of this module:
 | Input | Type | Default |
 |---|---|---|
 | `data_collection_endpoint_api_version` | `Microsoft.Insights/dataCollectionEndpoints` | `2023-03-11` |
-| `data_collection_rule_api_version` | `Microsoft.Insights/dataCollectionRules` | `2023-03-11` |
-| `data_collection_rule_transformations_api_version` | `Microsoft.Insights/dataCollectionRules`, for rules with `transformations` | `2025-05-11` |
+| `data_collection_rule_api_version` | `Microsoft.Insights/dataCollectionRules` | `2025-05-11` |
 | `data_collection_rule_association_api_version` | `Microsoft.Insights/dataCollectionRuleAssociations` | `2023-03-11` |
 
-2023-03-11 is the oldest version Microsoft Learn lists for a data collection endpoint in a network
-security perimeter, and the version azurerm 5 uses for all three types. Transformations need
-2025-05-11 or later, which azapi 2.14 does not have in its schema, so a rule that uses them skips the
-schema check and is checked by ARM at apply instead. `schema_validation_enabled`
-(default `true`) checks every body against the schema embedded in the azapi provider at plan. azapi
-refuses an api-version its embedded schema does not know, so set it to `false` to use a newer
-version than the installed azapi knows, or upgrade azapi.
+2023-03-11 is the oldest version that puts a data collection endpoint in a network security
+perimeter, and the version azurerm 5 uses. Rules use 2025-05-11, the oldest version that takes
+transformations, whether or not they have any. **Do not go back to an older version on a rule that
+has had transformations:** Azure keeps them on a write from an older version, so they would go on
+running after you remove them, with nothing in the plan to show it.
+
+`schema_validation_enabled` (default `true`) checks endpoint and association bodies against the
+schema embedded in the azapi provider at plan. azapi 2.14 has no rule version after 2024-03-11, so
+rules are checked by ARM at apply. To check them at plan too, set `enable_preflight = true` on the
+azapi provider, or set `data_collection_rule_api_version = "2024-03-11"` if you use no
+transformations. azapi refuses an endpoint or association version its schema does not know, so set
+`schema_validation_enabled = false` to use one, or upgrade azapi.
 
 The azapi floor is 2.12.0, for the moved blocks below: azapi 2.8.0 to 2.11.x refused moves from
 azurerm on Terraform's resource identity check (azapi GH-1175, fixed in 2.12.0). The tests pass on
-exactly 2.12.0 with schema validation on.
+exactly 2.12.0.
 
 ## Upgrading from 5.1.0 to 5.2.0
 
-No input changes, and nothing is replaced. The first plan updates every endpoint, rule and
-association in place, because each gains the input hash described above; the body sent to Azure is
-the same. Immutable ids and endpoint URLs show as `(known after apply)` in that one plan and keep
-their values.
+No input is removed, and nothing is replaced. The first plan updates every endpoint, rule and
+association in place, because each gains the input hash described above. Rules also move from
+api-version 2023-03-11 to 2025-05-11, with the same body. Immutable ids and endpoint URLs show as
+`(known after apply)` in that one plan and keep their values.
 
 **Read that plan if you removed an input since your first apply.** 5.1.0 and earlier planned no
 change when an input went from set to unset, such as a `transform_kql` taken off a data flow, so
 Azure may still have the old value. This upgrade removes it.
 
-New inputs: `transformations` on a rule, `transform` on the agent data sources and data flows,
-`data_collection_rule_transformations_api_version`, and `timeouts` on endpoints, rules and
-associations.
+New inputs: `transformations` on a rule, `transform` on the agent data sources and data flows, and
+`timeouts` on endpoints, rules and associations.
 
 ## Upgrading from 5.0.x to 5.1.0
 
